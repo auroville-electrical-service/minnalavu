@@ -500,6 +500,14 @@ keep the key as a pointer and read through it later.
 - `meter_stores.history_conflicts`: each of those copies, once per batch that
   brought it: the key, `value`, `unit`, the decode, the copy and its
   `received_at`.
+- `meter_stores.load_survey` and `meter_stores.load_survey_conflicts`: the
+  same for the load survey, with `interval_s` on every row, since the
+  interval is set per meter and may change. `value` is the energy of one
+  interval, never cumulative: summed it is for display, not billing.
+  `meter_time` is the interval's start on the meter's own clock; its offset
+  from UTC is in `health.meter_clock_offsets`, and where that offset jumped
+  in `health.meter_clock_steps`. One meter's quantity over a span is found
+  on the store's key.
 
 The evidence of each copy (slot, address, batch, request) stays in
 `health.stored_entries`.

@@ -289,7 +289,7 @@ SELECT pg_temp.is(
 SELECT pg_temp.is(
   (SELECT string_agg(format('%s %s', c.relname, c.relkind), ', ' ORDER BY c.relname)
    FROM pg_class c WHERE c.relnamespace = 'meter_stores'::regnamespace),
-  'history v, history_conflicts v',
+  'history v, history_conflicts v, load_survey v, load_survey_conflicts v',
   'meter_stores holds exactly these views, and nothing else');
 
 SELECT pg_temp.is(
@@ -394,7 +394,9 @@ FROM unnest(ARRAY[
   'SELECT * FROM health.copy_meters',
   'SELECT * FROM health.meter_rounds',
   'SELECT * FROM meter_stores.history',
-  'SELECT * FROM meter_stores.history_conflicts'
+  'SELECT * FROM meter_stores.history_conflicts',
+  'SELECT * FROM meter_stores.load_survey',
+  'SELECT * FROM meter_stores.load_survey_conflicts'
 ]) q;
 
 SELECT pg_temp.is(pg_temp.sqlstate_as('monitor', q), '42501', 'monitor is refused: ' || q)

@@ -1,5 +1,5 @@
--- meter_stores.history and meter_stores.history_conflicts: every quantity of
--- every history entry, under a key that never changes, with its conflicts.
+-- meter_stores.history and meter_stores.load_survey, with their conflicts:
+-- every quantity of every entry of each store, under a key that never changes.
 
 \ir lib/assert.sql
 \set basic `cat ../contract/fixtures/batch.v1.basic.json`
@@ -79,6 +79,51 @@ SELECT pg_temp.is(
   true,
   'each with when it arrived');
 
+-- The load survey: the basic batch's one entry, then recopies of it.
+CREATE FUNCTION pg_temp.load_survey_rows() RETURNS text
+LANGUAGE sql AS $$
+  SELECT string_agg(format('%s %s %s %s %s %s %s %s %s %s %s %s', meter_serial, register_key,
+                           meter_time, interval_s, value, unit, profile, profile_version,
+                           product_code, copied_at, collector_id, conflicts), '; '
+                    ORDER BY meter_serial, register_key, meter_time)
+  FROM meter_stores.load_survey
+$$;
+
+SELECT pg_temp.is(
+  pg_temp.load_survey_rows(),
+  'SIM-445-0001 active_energy_import 2026-10-31 23:30:00 1800 0.25 kWh elite_440 2 ELITE440-445 '
+  || '2026-11-01 00:00:05+00 sqltest_ms 0',
+  'a load-survey entry is shown with its interval, its unit, its decode and its copy, and no '
+  || 'history or snapshot entry is');
+
+SELECT pg_temp.is(
+  (SELECT received_at = now() FROM meter_stores.load_survey),
+  true,
+  'and with when its batch first arrived');
+
+SELECT pg_temp.ingest_as('collector_sqltest_ms',
+  pg_temp.revalued(:'basic', 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5', 1, '0.26'));
+
+SELECT pg_temp.is(
+  (SELECT format('%s %s', value, conflicts) FROM meter_stores.load_survey),
+  '0.25 1',
+  'a load-survey recopy that says otherwise is counted, and the value stands as first stored');
+
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s %s %s %s %s %s %s %s %s %s', meter_serial, register_key,
+                            meter_time, interval_s, value, unit, profile, profile_version,
+                            product_code, copied_at, collector_id), '; ')
+   FROM meter_stores.load_survey_conflicts),
+  'SIM-445-0001 active_energy_import 2026-10-31 23:30:00 1800 0.26 kWh elite_440 2 ELITE440-445 '
+  || '2026-11-01 00:00:05+00 sqltest_ms',
+  'each conflicting load-survey copy is shown with its interval and unit, and no history or '
+  || 'snapshot conflict is');
+
+SELECT pg_temp.is(
+  (SELECT bool_and(received_at = now()) FROM meter_stores.load_survey_conflicts),
+  true,
+  'each with when it arrived');
+
 -- Every history quantity of each profile, one entry each.
 SELECT admin.create_collector('sqltest_ms_all');
 INSERT INTO store.batches VALUES ('b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0', 'sqltest_ms_all',
@@ -116,9 +161,27 @@ SELECT pg_temp.is(
   'every history quantity of elite_500 is shown, once');
 
 SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s %s', meter_serial, register_key, unit), ', '
+                     ORDER BY meter_serial, register_key)
+   FROM meter_stores.load_survey WHERE meter_serial LIKE 'ALL-%'),
+  (SELECT string_agg(format('ALL-%s %s %s', profile, register_key, unit), ', '
+                     ORDER BY 'ALL-' || profile, register_key)
+   FROM store.profile_stored WHERE version = 2 AND store = 'load_survey'),
+  'every load-survey quantity of each profile is shown, once');
+
+SELECT pg_temp.is(
   pg_temp.unkeyed_scans(
     $$SELECT * FROM meter_stores.history WHERE meter_serial = 'SIM-445-0001'$$),
   NULL,
   'a meter''s history is found on an index, never by a scan of the entries');
+
+SELECT pg_temp.is(
+  pg_temp.unkeyed_scans(
+    $$SELECT * FROM meter_stores.load_survey
+      WHERE meter_serial = 'SIM-445-0001' AND register_key = 'active_energy_import'
+        AND meter_time >= '2026-10-01' AND meter_time < '2026-11-01'$$),
+  NULL,
+  'a meter''s month of one load-survey quantity is found on an index, never by a scan of the '
+  || 'entries');
 
 ROLLBACK;
