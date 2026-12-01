@@ -196,7 +196,14 @@ Collectors are `store.collectors`.
   a new interval, a retirement or a swap adds a row. Nothing in `registry` is
   ever updated or deleted (triggers refuse it, even for the owner). A mistake
   is corrected by a row with the same `valid_from`; the one recorded last
-  holds, and the mistaken row is kept.
+  holds, and the mistaken row is kept. The one exception was migration 0043,
+  which deleted the meters registered before the rule below whose serial no
+  reading had carried.
+- A serial is registered only once a reading has carried it:
+  `admin.register_meter`, and `admin.swap_meter` for the new meter, refuse
+  one that none has (SQLSTATE 23503). A target is polled without a meter;
+  its readings name the serial, and `health.unregistered_serials` lists it
+  until it is registered.
 - `registry.endpoint_history`, `registry.target_history` and
   `registry.meter_history` give the state that
   holds over each period `[valid_from, valid_to)`; `valid_to` is NULL while

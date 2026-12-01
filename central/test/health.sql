@@ -4,6 +4,7 @@
 -- since api.ingest stamps everything with the time of the call.
 
 \ir lib/assert.sql
+\ir lib/reported.sql
 \ir lib/problems.sql
 
 BEGIN;
@@ -91,6 +92,7 @@ CREATE FUNCTION pg_temp.meter(serial text, endpoint text, unit integer, ago inte
                               interval_ms integer)
 RETURNS bigint
 LANGUAGE sql AS $$
+  SELECT pg_temp.reported(serial);
   SELECT pg_temp.target(endpoint, unit, ago, interval_ms);
   SELECT admin.register_meter(serial => serial, valid_from => now() - ago, endpoint_id => endpoint,
     unit_id => unit)
@@ -132,6 +134,7 @@ SELECT admin.change_endpoint(endpoint_id => 'sqlh_m_ep', valid_from => now() - i
   busy_backoff_ms => 500, reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
   interval_ms => 900000, retry_ms => 1800000, copy => false);
 SELECT pg_temp.target('sqlh_m_ep', u, '2 days', NULL) FROM unnest(ARRAY[1, 2]) u;
+SELECT pg_temp.reported('SQLT-0002');
 SELECT admin.register_meter(serial => 'SQLT-0002', valid_from => now() - interval '2 days',
   endpoint_id => 'sqlh_m_ep', unit_id => 1);
 
@@ -364,6 +367,7 @@ SELECT pg_temp.target('sqlh_g_ep', u, '2 days', NULL) FROM unnest(ARRAY[1, 2]) u
 SELECT pg_temp.meter('SQLT-0011', 'sqlh_g_ep', 3, '2 days', NULL);
 SELECT pg_temp.endpoint('sqlh_n_ep', 'sqlh_d', '10.0.0.6', false);
 SELECT pg_temp.target('sqlh_n_ep', u, '2 days', NULL) FROM unnest(ARRAY[1, 2]) u;
+SELECT pg_temp.reported('SQLT-0010');
 SELECT admin.register_meter(serial => 'SQLT-0010', valid_from => now() - interval '2 days',
   endpoint_id => 'sqlh_d_ep', unit_id => 10);
 INSERT INTO store.readings

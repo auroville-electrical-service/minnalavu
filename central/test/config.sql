@@ -4,6 +4,7 @@
 -- stores get the verdict the schema and the collector give them.
 
 \ir lib/assert.sql
+\ir lib/reported.sql
 \set schema `cat ../contract/config/config.v1.schema.json`
 \set basic `cat ../contract/fixtures/config.v1.basic.json`
 \set cases `cat ../contract/fixtures/config.v1.cases.json`
@@ -42,6 +43,7 @@ BEGIN
     valid_from => '2026-01-01Z', profile => m ->> 'profile',
     interval_ms => (m ->> 'interval_ms')::integer, retry_ms => (m ->> 'retry_ms')::integer);
   IF m ? 'serial' THEN
+    PERFORM pg_temp.reported(m ->> 'serial');
     PERFORM admin.register_meter(
       serial => m ->> 'serial', valid_from => '2026-01-01Z', endpoint_id => 'sqltest_cfg_ep',
       unit_id => (m ->> 'unit_id')::integer);

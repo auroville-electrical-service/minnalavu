@@ -2,6 +2,7 @@
 -- history; the history stays consistent, back-dated changes included.
 
 \ir lib/assert.sql
+\ir lib/reported.sql
 
 BEGIN;
 
@@ -65,6 +66,15 @@ SELECT pg_temp.is(pg_temp.target_history('sqltest_ep_1', 1),
   || '[2026-02-01, open) in elite_440 60000',
   'a target''s interval changes each add a period, and a back-dated one holds only until the '
   || 'change after it');
+
+SELECT pg_temp.is(pg_temp.sqlstate_as('postgres', q), '23503', 'refused, never read: ' || q)
+FROM unnest(ARRAY[
+  $q$SELECT admin.register_meter(serial => 'SQLREG-0001', valid_from => '2026-01-01Z',
+       endpoint_id => 'sqltest_ep_1', unit_id => 1)$q$
+]) q;
+
+SELECT pg_temp.reported(s)
+FROM unnest(ARRAY['SQLREG-0001', 'SQLREG-0002', 'SQLREG-0009', 'SQLREG-0010']) s;
 
 SELECT admin.register_meter(serial => 'SQLREG-0001', valid_from => '2026-01-01Z',
   endpoint_id => 'sqltest_ep_1', unit_id => 1);
@@ -158,6 +168,13 @@ SELECT pg_temp.is(pg_temp.sqlstate_as('postgres', $q$SELECT admin.change_endpoin
 
 SELECT admin.register_meter(serial => 'SQLREG-0002', valid_from => '2026-01-01Z',
   endpoint_id => 'sqltest_ep_1', unit_id => 2);
+SELECT pg_temp.is(pg_temp.sqlstate_as('postgres', q), '23503', 'refused, never read: ' || q)
+FROM unnest(ARRAY[
+  $q$SELECT admin.swap_meter(old_serial => 'SQLREG-0002', new_serial => 'SQLREG-0003',
+       swapped_at => '2026-06-01Z')$q$
+]) q;
+
+SELECT pg_temp.reported('SQLREG-0003');
 SELECT admin.swap_meter(old_serial => 'SQLREG-0002', new_serial => 'SQLREG-0003',
   swapped_at => '2026-06-01Z');
 SELECT admin.change_target(endpoint_id => 'sqltest_ep_1', unit_id => 2,

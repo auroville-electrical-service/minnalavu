@@ -6,6 +6,7 @@
 -- report of a refused config is kept and raised as config_refused.
 
 \ir lib/assert.sql
+\ir lib/reported.sql
 \ir lib/problems.sql
 \set basic `cat ../contract/fixtures/config.v1.basic.json`
 \set digests `cat ../contract/fixtures/config.v1.digests.json`
@@ -84,6 +85,11 @@ SELECT admin.register_target(endpoint_id => 'sqltest_srv_' || i, unit_id => (m -
 FROM jsonb_array_elements(:'basic'::jsonb -> 'endpoints') WITH ORDINALITY x(e, i)
 CROSS JOIN jsonb_array_elements(e -> 'meters') m;
 
+SELECT pg_temp.reported(m ->> 'serial')
+FROM jsonb_array_elements(:'basic'::jsonb -> 'endpoints') e
+CROSS JOIN jsonb_array_elements(e -> 'meters') m
+WHERE m ? 'serial';
+
 SELECT admin.register_meter(serial => m ->> 'serial', valid_from => now() - interval '2 days',
   endpoint_id => 'sqltest_srv_' || i, unit_id => (m ->> 'unit_id')::integer)
 FROM jsonb_array_elements(:'basic'::jsonb -> 'endpoints') WITH ORDINALITY x(e, i)
@@ -99,6 +105,7 @@ SELECT admin.retire_target(endpoint_id => 'sqltest_srv_1', unit_id => 5,
   valid_from => now() - interval '1 day');
 SELECT admin.register_target(endpoint_id => 'sqltest_srv_1', unit_id => 6,
   valid_from => now() + interval '1 day', profile => 'elite_440', interval_ms => NULL, retry_ms => NULL);
+SELECT pg_temp.reported('SQLSRV-GONE');
 SELECT admin.register_meter(serial => 'SQLSRV-GONE', valid_from => now() - interval '2 days',
   endpoint_id => 'sqltest_srv_1', unit_id => 3);
 SELECT admin.retire_meter(serial => 'SQLSRV-GONE', valid_from => now() - interval '1 day');

@@ -4,6 +4,7 @@
 -- is in grants.sql.
 
 \ir lib/assert.sql
+\ir lib/reported.sql
 \set basic `cat ../contract/fixtures/batch.v1.basic.json`
 
 BEGIN;
@@ -22,7 +23,8 @@ FROM (VALUES ('sqlf_e', 'sqltest_fill', '10.0.0.21', false, true),
              ('sqlf_o', 'sqltest_fill', '10.0.0.23', true, true),
              ('sqlf_b', 'sqltest_fill_b', '10.0.0.24', false, true)) v (e, c, h, o, k);
 
-SELECT admin.register_target(endpoint_id => e, unit_id => u, valid_from => now() - interval '10 days',
+SELECT pg_temp.reported(s),
+       admin.register_target(endpoint_id => e, unit_id => u, valid_from => now() - interval '10 days',
          profile => p, interval_ms => NULL, retry_ms => NULL),
        admin.register_meter(serial => s, valid_from => now() - interval '10 days',
          endpoint_id => e, unit_id => u)

@@ -8,6 +8,7 @@
 -- drops on every run; everything before it is rolled back.
 
 \ir lib/assert.sql
+\ir lib/reported.sql
 \set basic `cat ../contract/fixtures/batch.v1.basic.json`
 
 CREATE FUNCTION pg_temp.endpoint(id text, collector text, host text, other boolean)
@@ -23,6 +24,7 @@ $$;
 CREATE FUNCTION pg_temp.meter(serial text, valid_from timestamptz, endpoint text, unit integer)
 RETURNS bigint
 LANGUAGE sql AS $$
+  SELECT pg_temp.reported(serial);
   SELECT admin.register_target(endpoint_id => endpoint, unit_id => unit, valid_from => valid_from,
     profile => 'elite_440', interval_ms => NULL, retry_ms => NULL);
   SELECT admin.register_meter(serial => serial, valid_from => valid_from,
@@ -468,6 +470,11 @@ SELECT sqltest_dblink.dblink_exec('writer', $w$
       reconnect_backoff_max_ms => 60000, interval_ms => 900000, retry_ms => 1800000);
     PERFORM admin.register_target(endpoint_id => 'sqltest_notify_ep', unit_id => 1,
       valid_from => '2026-01-01Z', profile => 'elite_440', interval_ms => NULL, retry_ms => NULL);
+    INSERT INTO store.batches
+    VALUES ('d0000000-0000-4000-8000-0000000000ff', 'sqltest_notify', '2000-01-01Z', 'ntp', NULL, 1, 0);
+    INSERT INTO store.readings VALUES ('SQLNOTIFY-1', 'active_energy_import', '2000-01-01Z', 1.0,
+      'elite_440', '192.0.2.1', 502, 1, 'sqltest_notify', 'd0000000-0000-4000-8000-0000000000ff',
+      'ELITE440-445', 2);
     PERFORM admin.register_meter(serial => 'SQLNOTIFY-1', valid_from => '2026-01-01Z',
       endpoint_id => 'sqltest_notify_ep', unit_id => 1);
   END

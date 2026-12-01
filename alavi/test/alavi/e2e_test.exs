@@ -262,6 +262,8 @@ defmodule Alavi.EndToEndTest do
       valid_from => '2026-01-01Z', profile => 'elite_500', interval_ms => NULL, retry_ms => NULL))
     """)
 
+    reported!(serial)
+
     sql!("""
     SELECT to_json(admin.register_meter(serial => '#{serial}', valid_from => '2026-01-01Z',
       endpoint_id => '#{id}_ep', unit_id => 3))
@@ -670,6 +672,22 @@ defmodule Alavi.EndToEndTest do
     """)
   end
 
+  # The registry takes a serial only once a reading has carried it. This one is from 2000, by
+  # a collector of its own (a row without a role), so no test's counts or lookbacks see it.
+  defp reported!(serial) do
+    sql!("""
+    WITH c AS (INSERT INTO store.collectors (id) VALUES ('e2e_seen') ON CONFLICT DO NOTHING),
+    b AS (
+      INSERT INTO store.batches VALUES (gen_random_uuid(), 'e2e_seen', '2000-01-01Z', 'ntp', NULL, 1, 0)
+      RETURNING batch_id)
+    INSERT INTO store.readings
+    SELECT '#{serial}', 'active_energy_import', '2000-01-01Z', 1.0, 'elite_440', '192.0.2.1', 502, 1,
+           'e2e_seen', b.batch_id, 'ELITE440-445', 2
+    FROM b
+    RETURNING to_json(meter_serial)
+    """)
+  end
+
   defp register_target!(id, name, unit, profile, valid_from \\ "'2026-01-01Z'") do
     sql!("""
     SELECT to_json(admin.register_target(endpoint_id => '#{id}_#{name}', unit_id => #{unit},
@@ -1054,6 +1072,8 @@ defmodule Alavi.EndToEndTest do
     """)
 
     register_target!(id, "ep", 1, "elite_440")
+
+    reported!(s440)
 
     sql!("""
     SELECT to_json(admin.register_meter(serial => '#{s440}', valid_from => '2026-01-01Z',
