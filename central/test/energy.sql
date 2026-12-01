@@ -148,6 +148,33 @@ SELECT pg_temp.is(
 SELECT pg_temp.is(pg_temp.unkeyed_scans('SELECT * FROM health.energy_drops'), NULL,
   'the health view reads readings only by keyed index lookups, never by a scan');
 
+-- Each relation under a Sort in the plan of q: a sort over readings means
+-- every earlier reading was fetched to keep one.
+CREATE FUNCTION pg_temp.sorted_relations(q text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  plan jsonb;
+BEGIN
+  EXECUTE 'EXPLAIN (FORMAT JSON) ' || q INTO plan;
+  RETURN (SELECT string_agg(DISTINCT r #>> '{}', ', ')
+          FROM jsonb_path_query(plan, 'lax $.** ? (@."Node Type" == "Sort")') s
+          CROSS JOIN LATERAL jsonb_path_query(s, 'lax $.**."Relation Name"') r
+          WHERE r #>> '{}' ~ '^(readings|_hyper_)');
+END
+$$;
+
+-- A register with a thousand readings before its newest, as a few weeks of
+-- polling leave, and statistics that know it: without them the planner
+-- never prices the sort.
+SELECT pg_temp.reading('SQLE-DEEP', 'active_energy_import', -(k * interval '15 minutes'),
+                       1000 - k, 'a_old')
+FROM generate_series(1, 1000) k;
+SELECT pg_temp.reading('SQLE-DEEP', 'active_energy_import', '15 minutes', 1000, 'a_new');
+ANALYZE store.readings;
+
+SELECT pg_temp.is(pg_temp.sorted_relations('SELECT * FROM health.energy_drops'), NULL,
+  'the health view finds the reading before newest first and stops there, sorting no readings');
+
 SELECT pg_temp.is(
   (SELECT detail FROM health.problems WHERE kind = 'energy_backwards' AND subject = 'SQLE-HALF'),
   'active_energy_import 29 kWh at 2026-11-01 00:15:00+00 (sqle_b, clock unsynced, unchecked) '
