@@ -66,6 +66,10 @@ On the new server, at the same TimescaleDB version:
       -c 'SELECT timescaledb_pre_restore()'
     pg_restore -U postgres -d minnalavu minnalavu.dump
     psql -U postgres -d minnalavu -c 'SELECT timescaledb_post_restore()'
+    psql -U postgres -c 'ALTER DATABASE minnalavu SET jit = off'
+
+The dump carries no database settings, so the last line puts back what
+migration 0042 set; without it `health.problems` slows to many seconds.
 
 Keep the owners: no `--no-owner`. Grants are the store's interface.
 `refuse_change` refuses UPDATE, DELETE and TRUNCATE, not INSERT, and the

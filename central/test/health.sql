@@ -8,6 +8,16 @@
 
 BEGIN;
 
+-- The database's own setting, not the session's: a server whose config turns
+-- JIT off (the dev image's) would hide its absence.
+SELECT pg_temp.is(
+  (SELECT array_to_string(s.setconfig, ', ') FROM pg_db_role_setting s
+   JOIN pg_database d ON d.oid = s.setdatabase
+   WHERE d.datname = current_database() AND s.setrole = 0),
+  'jit=off',
+  'this database turns JIT off for every role: compiling cost the health views more than it '
+  || 'saved');
+
 SELECT admin.set_health_thresholds(collector_silent_after => '1 hour',
   meter_silent_intervals => 4, backlog_near_capacity => 0.8, lookback => '1 day',
   endpoint_error_rate => 0.05, snapshot_missed_margin => '1 hour',
