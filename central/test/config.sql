@@ -14,8 +14,8 @@ BEGIN;
 SELECT admin.create_collector('sqltest_cfg');
 
 -- Register the config's first endpoint, its copy window, its first meter's
--- unit as a target, and the serial there as a meter placed at it when the
--- config names one, as the polling config would be held here, and undo it; the SQLSTATE, '00000'
+-- unit as a target, its first probed unit as a target with no profile, and
+-- the serial there as a meter placed at it when the config names one, as the polling config would be held here, and undo it; the SQLSTATE, '00000'
 -- if it held.
 CREATE FUNCTION pg_temp.register(config jsonb) RETURNS text
 LANGUAGE plpgsql AS $$
@@ -42,6 +42,11 @@ BEGIN
     endpoint_id => 'sqltest_cfg_ep', unit_id => (m ->> 'unit_id')::integer,
     valid_from => '2026-01-01Z', profile => m ->> 'profile',
     interval_ms => (m ->> 'interval_ms')::integer, retry_ms => (m ->> 'retry_ms')::integer);
+  IF e ? 'probe' THEN
+    PERFORM admin.register_target(
+      endpoint_id => 'sqltest_cfg_ep', unit_id => (e #>> '{probe,0}')::integer,
+      valid_from => '2026-01-01Z', profile => NULL, interval_ms => NULL, retry_ms => NULL);
+  END IF;
   IF m ? 'serial' THEN
     PERFORM pg_temp.reported(m ->> 'serial');
     PERFORM admin.register_meter(
@@ -86,18 +91,24 @@ SELECT pg_temp.is(
   (SELECT string_agg(array_to_string(path, '.'), ' ' ORDER BY path) FROM bounded),
   'endpoints.0.busy_backoff_ms endpoints.0.interval_ms endpoints.0.max_timeouts '
   || 'endpoints.0.meters.0.interval_ms endpoints.0.meters.0.retry_ms '
-  || 'endpoints.0.meters.0.unit_id endpoints.0.port '
+  || 'endpoints.0.meters.0.unit_id endpoints.0.port endpoints.0.probe.0 '
   || 'endpoints.0.reconnect_backoff_ms.max endpoints.0.reconnect_backoff_ms.min '
   || 'endpoints.0.retries endpoints.0.retry_ms endpoints.0.timeout_ms',
   'the schema bounds the integers the registry stores, and only those');
 
 SELECT pg_temp.is(pg_temp.register(:'basic'), '00000', 'the registry holds the contract fixture');
 
--- A backoff's max is no less than its min, so a value for either is given to both.
+-- A backoff's max is no less than its min, so a value for either is given to
+-- both. The fixture probes no unit, so a probed unit is given as a list of
+-- one, and its first meter moves off unit 1 when the probed unit is 1.
 CREATE FUNCTION pg_temp.with_value(config jsonb, path text[], v bigint) RETURNS jsonb
 LANGUAGE sql AS $$
   SELECT CASE WHEN path[3] = 'reconnect_backoff_ms'
               THEN jsonb_set(config, path[1:3], jsonb_build_object('min', v, 'max', v))
+              WHEN path[3] = 'probe'
+              THEN jsonb_set(jsonb_set(config, path[1:3], jsonb_build_array(v)),
+                             '{endpoints,0,meters,0,unit_id}',
+                             to_jsonb(CASE WHEN v = 1 THEN 2 ELSE 1 END))
               ELSE jsonb_set(config, path, to_jsonb(v)) END
 $$;
 

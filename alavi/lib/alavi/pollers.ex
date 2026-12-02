@@ -9,7 +9,8 @@ defmodule Alavi.Pollers do
   unless given (tests give less). Pollers started together connect
   `connect_spacing_ms` apart, 200 ms unless given: with all 79 of a site's
   gateways connected at once, three that answer one at a time timed out
-  (2026-11-22).
+  (2026-11-22). An endpoint with units to probe probes them again every
+  `probe_every_ms`, a day unless given.
   """
 
   use Supervisor
@@ -21,6 +22,7 @@ defmodule Alavi.Pollers do
 
   @recheck_ms 60_000
   @connect_spacing_ms 200
+  @probe_every_ms 86_400_000
 
   @type option ::
           {:config, Config.t() | {:keeper, GenServer.server()}}
@@ -32,6 +34,7 @@ defmodule Alavi.Pollers do
           | {:selectors_dir, Path.t()}
           | {:recheck_ms, pos_integer()}
           | {:connect_spacing_ms, non_neg_integer()}
+          | {:probe_every_ms, pos_integer()}
           | {:name, atom()}
 
   # contract: test/alavi/poller_test.exs "Pollers.start_link/1"
@@ -48,6 +51,7 @@ defmodule Alavi.Pollers do
     shared = [
       {:uplink, Keyword.get(opts, :uplink, :none)},
       {:recheck_ms, Keyword.get(opts, :recheck_ms, @recheck_ms)},
+      {:probe_every_ms, Keyword.get(opts, :probe_every_ms, @probe_every_ms)},
       {:connect_spacing_ms, Keyword.get(opts, :connect_spacing_ms, @connect_spacing_ms)} | shared
     ]
 

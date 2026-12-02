@@ -13,6 +13,7 @@ defmodule Alavi.BufferTest do
     LatencyDayFixture,
     MeterClockRead,
     MissedRead,
+    ProbeRead,
     Reading,
     StoredEntry
   }
@@ -564,6 +565,33 @@ defmodule Alavi.BufferTest do
 
       assert {:ok, %Batch{events: [^entry, ^history, ^clock, ^gone, ^held]}} = Buffer.take(buffer)
       assert Buffer.backlog(buffer).oldest == ~U[2026-11-14 02:00:00.25Z]
+    end
+
+    test "probe reads of every outcome are kept, across a restart, the oldest when the probe started",
+         %{tmp_dir: dir} do
+      read = %ProbeRead{
+        endpoint: %{host: "127.0.0.1", port: 5020},
+        unit_id: 4,
+        probed_at: ~U[2026-12-02 05:00:00.5Z],
+        profile: "elite_440",
+        profile_version: 2,
+        check: :product_code,
+        outcome: {:ok, [0x454C, 0x4954]}
+      }
+
+      reads = [
+        read,
+        %{read | check: :serial, outcome: {:error, {:exception, 0x0B}}},
+        %{read | check: :energy_unit, outcome: {:error, :timeout}},
+        %{read | profile: "elite_500", outcome: {:error, {:unreachable, {:socket, :closed}}}}
+      ]
+
+      buffer = start!(dir)
+      :ok = Buffer.record(buffer, reads)
+      buffer = restart!(dir)
+
+      assert {:ok, %Batch{events: ^reads}} = Buffer.take(buffer)
+      assert Buffer.backlog(buffer).oldest == ~U[2026-12-02 05:00:00.5Z]
     end
 
     test "latency days are kept, across a restart, the oldest from the start of what each counts",

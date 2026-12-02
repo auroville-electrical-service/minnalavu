@@ -49,6 +49,13 @@ defmodule Alavi.Poller do
   finishes is not copied for it again. Once a day, with the
   firmware names, each meter's clock is read and recorded beside ours.
 
+  On an endpoint with units to probe (`probe`), a probe of them runs when
+  the poller starts and then daily, ranked
+  below rounds and reads on demand, a unit per step, and not while a
+  restore is owed. Each unit gets every probe profile's identity reads,
+  recorded to the sink as `Alavi.ProbeRead`s; a failure that ends a meter's
+  reads ends that profile's, not the unit's.
+
   A poller retired (`retire/2`) starts no more rounds, and stops once the job
   under way and the reads on demand already queued are done: at a round
   boundary, never mid-round, and so never inside a selector session, which
@@ -72,9 +79,20 @@ defmodule Alavi.Poller do
 
   require Logger
 
+  alias Alavi.{
+    Decode,
+    FirmwareRead,
+    LatencyDay,
+    LocalTime,
+    MissedRead,
+    ProbeRead,
+    Reading,
+    Sink,
+    Status
+  }
+
   alias Alavi.Config.{CopyWindow, Endpoint, Meter}
   alias Alavi.Copy.{Copier, Fill, Run}
-  alias Alavi.{Decode, FirmwareRead, LatencyDay, LocalTime, MissedRead, Reading, Sink, Status}
   alias Alavi.Modbus.Client
   alias Alavi.Poller.{Job, Latency, Names, Policy, RawLog, Schedule}
   alias Alavi.Profile.{Firmware, Identity, Register}
@@ -103,6 +121,7 @@ defmodule Alavi.Poller do
           | {:recheck_ms, pos_integer()}
           | {:first_connect_ms, non_neg_integer()}
           | {:connect_spacing_ms, non_neg_integer()}
+          | {:probe_every_ms, pos_integer()}
 
   # contract: test/alavi/poller_test.exs "start_link/1"
   # contract: test/alavi/poller/slots_test.exs "start_link/1"
@@ -185,8 +204,9 @@ defmodule Alavi.Poller do
     raw_log = RawLog.new("#{endpoint.host}:#{endpoint.port}", Keyword.fetch!(opts, :raw_log))
     feeds = {sink, Keyword.fetch!(opts, :status), Keyword.fetch!(opts, :uplink)}
     local = {raw_log, Keyword.fetch!(opts, :selectors_dir), Keyword.fetch!(opts, :copy_window)}
+    probe_every_ms = Keyword.fetch!(opts, :probe_every_ms)
     timing = {clock, Keyword.fetch!(opts, :recheck_ms), Keyword.get(opts, :first_connect_ms, 0)}
-    start(endpoint, feeds, timing, local)
+    start(endpoint, feeds, timing, local, probe_every_ms)
   end
 
   @impl true
@@ -245,9 +265,10 @@ defmodule Alavi.Poller do
   # behind (`inet:stop_timer/1` flushes it with `after 0`); it means nothing here.
   def handle_info({:timeout, _timer, :inet}, state), do: {:noreply, state}
 
-  defp start(%Endpoint{polled_by_other_system: true}, _feeds, _clock, _logs), do: :ignore
+  defp start(%Endpoint{polled_by_other_system: true}, _feeds, _clock, _logs, _probe), do: :ignore
 
-  defp start(endpoint, {sink, status, uplink}, {clock, recheck_ms, first_connect_ms}, local) do
+  defp start(endpoint, {sink, status, uplink}, timing, local, probe_every_ms) do
+    {clock, recheck_ms, first_connect_ms} = timing
     {raw_log, selectors_dir, copy_window} = local
     now = now()
 
@@ -273,7 +294,10 @@ defmodule Alavi.Poller do
       timer: nil,
       due: %{},
       names: Map.new(endpoint.meters, &{&1.unit_id, Names.new()}),
-      latency: Map.new(endpoint.meters, &{&1.unit_id, Latency.new()}),
+      latency:
+        Map.new(Enum.map(endpoint.meters, & &1.unit_id) ++ endpoint.probe, &{&1, Latency.new()}),
+      probe_at: nil,
+      probe_every_ms: probe_every_ms,
       today: nil,
       started: clock.(),
       serials: %{},
@@ -344,7 +368,7 @@ defmodule Alavi.Poller do
     do: "not polled while the collector stops, any owed restore left for its next start"
 
   defp act(state) do
-    state = copy_due(state)
+    state = state |> copy_due() |> probe_due()
 
     case decide(state) do
       {:step, job, rest} -> run(job, %{state | queue: rest})
@@ -361,7 +385,7 @@ defmodule Alavi.Poller do
         Process.send_after(
           self(),
           {:poll, timer},
-          Enum.min([ms, copy_wait(state), state.recheck_ms])
+          Enum.min([ms, copy_wait(state), probe_wait(state), state.recheck_ms])
         )
 
         %{state | timer: timer}
@@ -413,6 +437,30 @@ defmodule Alavi.Poller do
 
   defp copy_retry(%Run{unreached: [first | _] = meters}),
     do: %{at: now() + first.retry_ms, meters: meters}
+
+  # A probe is queued at the poller's first step, then `probe_every_ms` after the last
+  # was queued, unless one is queued, a restore is owed or the poller retiring.
+  defp probe_due(%{endpoint: %Endpoint{probe: [_ | _]}, retiring: nil, restore: nil} = state) do
+    cond do
+      Enum.any?(state.queue, &(&1.kind == :probe)) -> state
+      state.probe_at != nil and now() < state.probe_at -> state
+      true -> queue_probe(state)
+    end
+  end
+
+  defp probe_due(state), do: state
+
+  defp queue_probe(state) do
+    probe = Job.probe(state.endpoint.probe, now())
+    %{state | queue: state.queue ++ [probe], probe_at: now() + state.probe_every_ms}
+  end
+
+  # Milliseconds until the next probe is due, for a poller that would sleep past it.
+  defp probe_wait(%{endpoint: %Endpoint{probe: [_ | _]}, retiring: nil, probe_at: at})
+       when at != nil,
+       do: max(at - now(), 1)
+
+  defp probe_wait(_state), do: :infinity
 
   # Milliseconds until the window next opens, for a poller that would sleep past it.
   defp copy_wait(%{endpoint: %Endpoint{copy: true}, retiring: nil} = state) do
@@ -492,6 +540,12 @@ defmodule Alavi.Poller do
     %{state | job: Job.named(state.job)}
   end
 
+  defp step({:probe, unit}, state) do
+    {events, state} = probe_unit(unit, state)
+    if events != [], do: recorded(events, state)
+    %{state | job: Job.probed(state.job)}
+  end
+
   defp step({:copy, run}, state) do
     {run, state} = Copier.step(run, state, copy_io())
     %{state | job: Job.copied(state.job, run)}
@@ -545,6 +599,11 @@ defmodule Alavi.Poller do
         copy_retry: copy_retry(run),
         fills: filled(state.fills, run.filled)
     }
+  end
+
+  defp done(%{job: %Job{kind: :probe}} = state) do
+    latency(state)
+    %{state | job: nil}
   end
 
   defp done(%{job: %Job{kind: :read_on_demand, requester: {pid, ref}} = job} = state) do
@@ -756,6 +815,57 @@ defmodule Alavi.Poller do
       missed(state, meter, serial, first, reason, n)
       | Enum.map(rest, &missed(state, meter, serial, &1, reason, 0))
     ]
+  end
+
+  # Every probe profile's identity reads at `unit`, in the profile's order,
+  # each kept as it came; a failure that ends a meter's reads ends that
+  # profile's. With the endpoint down in this job, one unreachable read per profile.
+  defp probe_unit(unit, state) do
+    probed_at = state.clock.()
+
+    {events, state} =
+      Enum.flat_map_reduce(state.endpoint.probe_profiles, state, fn profile, state ->
+        probe_profile(unit, profile, probed_at, state)
+      end)
+
+    {events, state}
+  end
+
+  defp probe_profile(unit, profile, probed_at, state) do
+    probe_read = fn check, outcome ->
+      %ProbeRead{
+        endpoint: endpoint_ref(state.endpoint),
+        unit_id: unit,
+        probed_at: probed_at,
+        profile: profile.name,
+        profile_version: profile.version,
+        check: check,
+        outcome: outcome
+      }
+    end
+
+    {reads, state} =
+      profile.identity
+      |> Identity.reads()
+      |> Enum.reduce_while({[], state}, fn {check, table, address, count}, {acc, state} ->
+        case probe_words(state, {unit, table, address, count}) do
+          {:cont, outcome, state} -> {:cont, {[probe_read.(check, outcome) | acc], state}}
+          {:halt, outcome, state} -> {:halt, {[probe_read.(check, outcome) | acc], state}}
+        end
+      end)
+
+    {Enum.reverse(reads), state}
+  end
+
+  defp probe_words(%{job: %Job{down: down}} = state, _read) when down != nil,
+    do: {:halt, {:error, {:unreachable, down}}, state}
+
+  defp probe_words(state, read) do
+    case read_words(state, read, 1) do
+      {{:ok, words, _n}, state} -> {:cont, {:ok, words}, state}
+      {{:skip_register, error, _n}, state} -> {:cont, {:error, error}, state}
+      {{:skip_meter, reason, _n}, state} -> {:halt, {:error, reason}, state}
+    end
   end
 
   # A copy's identity read: missed, whether answered or not.

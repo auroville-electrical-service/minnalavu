@@ -36,6 +36,11 @@ The directory is not named `minnalavu/`, since that is the repo itself.
   `(collector_id, endpoint_host, endpoint_port, unit_id, read_at)`, a name it
   did not give NULL; a collector sends one when something in it changed, and
   the first after it starts, so the latest record holds until the next.
+  `probe_reads`: each identity read of a probe of a unit with no profile,
+  per profile the probe tried, as it came: its words, or its failure
+  (reason, exception code, detail); keyed on `(collector_id, endpoint_host,
+  endpoint_port, unit_id, probed_at, profile, identity_check)`. Its table,
+  address and count are its profile version's `profile_identity`.
   `clock_checks`: each SNTP query a collector made of its clock, keyed on
   `(collector_id, t1)`, with its trigger, server and outcome; the collector's
   `t1` and `t4` as `timestamptz` (microseconds), and, when it was answered, the
@@ -250,6 +255,13 @@ holds from, which may be in the past:
 - `admin.swap_meter(old_serial, new_serial, swapped_at)`: the old meter
   retires and the new one takes its target; a new meter of another model is
   `admin.change_target` from the same time.
+- A target registered with `profile => NULL` is not identified: its
+  collector probes it daily (the endpoint's `probe` in the polling config)
+  and reads none of its registers. `health.target_identities` and
+  `health.probed_targets` say what its latest probe found.
+  `admin.profile_target_from_probe(endpoint_id, unit_id)` sets the one
+  profile that accepts the product code that probe read, from the probe's
+  time, keeping the target's intervals; refused unless exactly one does.
 
 Hierarchy edges and meter-to-account assignments are not kept here. They
 belong to `minkanakku`, which maps meters to accounts and refers to meters by
@@ -281,8 +293,15 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
   the meter placed there now (if any), its expected interval, the last
   reading and the last missed read at its unit whatever serial they carry, at
   each address its endpoint had while in service, and whether it is silent.
-  A target is expected to be read while it and its endpoint are in service
-  and no other system polls the endpoint.
+  A target is expected to be read while it and its endpoint are in service,
+  no other system polls the endpoint, and it has a profile; with no profile
+  it is `probed` instead.
+- `health.target_identities`: per probed target and profile its latest probe
+  tried: the product code and serial read, as text the way the collector
+  reads it, whether that profile accepts the code, whether the unit
+  answered, and each read as it came. `health.probed_targets`: per probed
+  target, its latest probe's verdict (`identified`, `unsupported`,
+  `unidentified`, `unanswered`, or NULL before the first) and a detail.
 - `health.endpoints`: per registered endpoint, as registered now, the reads
   due at it within the lookback (one per register: a reading or a missed
   read), counted at each address it had while in service and by its
@@ -394,7 +413,16 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
     collector or its target is silent.
   - `endpoint_never_read`, `target_never_read`, `meter_never_read`: each in
     place of the `*_silent` above when its subject has had no reading since
-    it last came into service.
+    it last came into service. A probed target (no profile) is never
+    `target_silent` and never makes its endpoint silent; it is
+    `target_never_read` when nothing answered its latest probe (timeouts,
+    unreachable, exceptions 0A and 0B), or when no probe has come a day
+    after it came into service.
+  - `target_identified`, `target_unsupported`, `target_unidentified`: a
+    probed target's latest probe read a product code a profile accepts; a
+    product code none accepts; or an answer with no product code. Not
+    listed when its collector or endpoint is silent; detail: per profile
+    tried, the product code and serial read, or the reads as they came.
   - `endpoint_errors`: erroring in `health.endpoints`, and not silent;
     detail: the failed and due reads, the rate, the missed reads by reason,
     the address.

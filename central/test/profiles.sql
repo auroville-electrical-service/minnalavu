@@ -297,4 +297,47 @@ FROM unnest(ARRAY[
   'SET LOCAL client_min_messages = warning; TRUNCATE store.profile_stored CASCADE'
 ]) q;
 
+-- Identity: where each version reads a meter's product code, serial and
+-- energy unit, and the product codes it accepts.
+CREATE FUNCTION pg_temp.file_identity(document jsonb) RETURNS text
+LANGUAGE sql AS $$
+  SELECT string_agg(format('%s %s %s %s %s', i.key, i.value ->> 'table', i.value ->> 'address',
+                           coalesce(i.value ->> 'count', '1'),
+                           coalesce(i.value -> 'accept', '[]')), '; ' ORDER BY i.key)
+  FROM jsonb_each(document -> 'identity') i
+$$;
+
+CREATE FUNCTION pg_temp.catalog_identity(p text, v bigint) RETURNS text
+LANGUAGE sql AS $$
+  SELECT string_agg(format('%s %s %s %s %s', identity_check, register_table, address, count,
+                           coalesce(to_jsonb(accept), '[]')), '; ' ORDER BY identity_check::text)
+  FROM store.profile_identity WHERE profile = p AND version = v
+$$;
+
+SELECT pg_temp.is(pg_temp.catalog_identity(d ->> 'profile', pg_temp.v(d)),
+                  pg_temp.file_identity(d),
+                  'the catalog holds the identity reads of ' || (d ->> 'profile')
+                  || ' as its file gives them')
+FROM (VALUES (:'p440'::jsonb), (:'p500'::jsonb)) f (d);
+
+SELECT pg_temp.is(pg_temp.load(d),
+  format('22023: profile elite_440 version %s is already loaded with other registers: %s',
+         pg_temp.v(:'p440'), keys),
+  'a loaded version is refused when its identity changes: ' || what)
+FROM (VALUES
+  (jsonb_set(:'p440', '{identity,product_code,accept}', '["ELITE440-445"]'),
+   'identity product_code', 'an accepted product code dropped'),
+  (jsonb_set(:'p440', '{identity,serial,address}', '1'), 'identity serial', 'a serial address')
+) c (d, keys, what);
+
+SELECT pg_temp.is(pg_temp.load(pg_temp.later(:'p440'::jsonb - 'identity', 40)), 'new',
+                  'a version without an identity section loads');
+
+SELECT pg_temp.is(pg_temp.load(pg_temp.later(:'p440', 40)), 'already loaded',
+                  'and loading it again with one gives it its identity');
+
+SELECT pg_temp.is(pg_temp.catalog_identity('elite_440', pg_temp.v(:'p440') + 40),
+                  pg_temp.file_identity(:'p440'),
+                  'as its file gives it');
+
 ROLLBACK;

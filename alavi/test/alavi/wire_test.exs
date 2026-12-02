@@ -3,7 +3,7 @@ defmodule Alavi.WireTest do
 
   alias Alavi.Buffer.Batch
   alias Alavi.{Clock, ClockCheck, ClockCheckFixture, FirmwareRead, LatencyDay, LatencyDayFixture}
-  alias Alavi.{FillResult, MeterClockRead, MissedRead, Reading, StoredEntry, Wire}
+  alias Alavi.{FillResult, MeterClockRead, MissedRead, ProbeRead, Reading, StoredEntry, Wire}
 
   doctest Alavi.Clock
   doctest Alavi.Wire
@@ -515,6 +515,63 @@ defmodule Alavi.WireTest do
 
       assert %{"detail" => detail} = reason_of({:socket, {:tls_alert, long}})
       assert String.length(detail) == 200
+    end
+  end
+
+  describe "ProbeRead.to_wire/1" do
+    defp probe(check, outcome) do
+      %ProbeRead{
+        endpoint: @endpoint,
+        unit_id: 4,
+        probed_at: ~U[2026-12-02 05:00:00.5Z],
+        profile: "elite_500",
+        profile_version: 2,
+        check: check,
+        outcome: outcome
+      }
+    end
+
+    test "words with no failure, a failure with no words; both valid in the schema, and none, none sent" do
+      answered = probe(:product_code, {:ok, [0x4535, 0x3030]})
+      refused = probe(:serial, {:error, {:exception, 0x0B}})
+      wire = wire([reading(), answered, refused])
+      assert valid?(wire)
+
+      assert wire["probe_reads"] == [
+               %{
+                 "endpoint" => %{"host" => "10.0.0.21", "port" => 502},
+                 "unit_id" => 4,
+                 "probed_at" => "2026-12-02T05:00:00.5Z",
+                 "profile" => "elite_500",
+                 "profile_version" => 2,
+                 "check" => "product_code",
+                 "words" => [0x4535, 0x3030],
+                 "reason" => nil,
+                 "exception_code" => nil,
+                 "detail" => nil
+               },
+               %{
+                 "endpoint" => %{"host" => "10.0.0.21", "port" => 502},
+                 "unit_id" => 4,
+                 "probed_at" => "2026-12-02T05:00:00.5Z",
+                 "profile" => "elite_500",
+                 "profile_version" => 2,
+                 "check" => "serial",
+                 "words" => nil,
+                 "reason" => "exception",
+                 "exception_code" => 11,
+                 "detail" => nil
+               }
+             ]
+
+      refute Map.has_key?(wire([reading()]), "probe_reads")
+    end
+
+    test "an endpoint down in the probe is unreachable, its socket reason the detail" do
+      wire =
+        ProbeRead.to_wire(probe(:energy_unit, {:error, {:unreachable, {:socket, :econnrefused}}}))
+
+      assert %{"reason" => "unreachable", "detail" => "econnrefused", "words" => nil} = wire
     end
   end
 end

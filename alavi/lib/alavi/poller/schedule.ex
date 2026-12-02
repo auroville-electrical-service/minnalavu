@@ -21,8 +21,9 @@ defmodule Alavi.Poller.Schedule do
   # round under way runs to its end first. A meter overdue by its interval
   # puts poll rounds ahead of reads on demand, so that a stream of reads
   # cannot stop the rounds that billing is read from. An owed restore comes
-  # before everything, once it is ready; until then the rest goes on. A copy
-  # comes after everything else, a step at a time.
+  # before everything, once it is ready; until then the rest goes on. A probe
+  # comes after rounds and reads on demand, and a copy after everything else,
+  # each a step at a time.
 
   alias Alavi.Config.Meter
   alias Alavi.Poller.Job
@@ -45,15 +46,16 @@ defmodule Alavi.Poller.Schedule do
   @typedoc """
   `{:step, job, rest}`: run the next step of `job`, `rest` the queue without
   it. `{:start, job}`: queue this new poll round. `{:wait, ms}`: nothing is
-  due for `ms` milliseconds.
+  due for `ms` milliseconds, or ever, with no meters and nothing held.
   """
-  @type decision :: {:step, Job.t(), [Job.t()]} | {:start, Job.t()} | {:wait, pos_integer()}
+  @type decision ::
+          {:step, Job.t(), [Job.t()]} | {:start, Job.t()} | {:wait, pos_integer() | :infinity}
 
   # Job kinds, highest priority first, while no meter is overdue by its
   # interval, and once one is. A round not yet started ranks as its kind,
   # below any queued job of the same rank.
-  @ranks [:restore, :read_on_demand, :poll_round, :copy]
-  @overdue_ranks [:restore, :poll_round, :read_on_demand, :copy]
+  @ranks [:restore, :read_on_demand, :poll_round, :probe, :copy]
+  @overdue_ranks [:restore, :poll_round, :read_on_demand, :probe, :copy]
 
   @reads_max 8
 
@@ -114,9 +116,14 @@ defmodule Alavi.Poller.Schedule do
     do: [Job.restore(at, held) | Enum.reject(queue, &(&1.kind == :restore))]
 
   # contract: test/alavi/poller/schedule_test.exs "retired/1"
-  @doc "`queue` without the poll rounds not yet begun: a retiring poller's next round boundary."
+  @doc """
+  `queue` without the poll rounds not yet begun, and without probes: a
+  retiring poller's next round boundary. A probe's reads are informational,
+  and the next poller probes again when it starts.
+  """
   @spec retired([Job.t()]) :: [Job.t()]
-  def retired(queue), do: Enum.reject(queue, &(&1.kind == :poll_round and &1.events == []))
+  def retired(queue),
+    do: Enum.reject(queue, &((&1.kind == :poll_round and &1.events == []) or &1.kind == :probe))
 
   # contract: test/alavi/poller/schedule_test.exs "reconnected/2"
   @doc "`queue` once the endpoint is connected again: a restore held for want of a connection is ready."
@@ -190,7 +197,10 @@ defmodule Alavi.Poller.Schedule do
 
   defp wait(queue, due, meters, now) do
     held = for %Job{not_before: at} <- queue, at != nil, do: at - now.monotonic
-    Enum.min(Enum.flat_map(meters, &until_due(&1, due[&1.unit_id], now)) ++ held)
+
+    Enum.min(Enum.flat_map(meters, &until_due(&1, due[&1.unit_id], now)) ++ held, fn ->
+      :infinity
+    end)
   end
 
   # Milliseconds until a meter not yet due is: its next slot, and its retry.

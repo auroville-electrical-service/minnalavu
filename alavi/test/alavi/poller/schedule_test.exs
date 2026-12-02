@@ -435,14 +435,15 @@ defmodule Alavi.Poller.ScheduleTest do
   end
 
   describe "retired/1" do
-    test "a round not yet begun goes; one begun, reads on demand and a restore stay" do
+    test "a round not yet begun and a probe go; one begun, reads on demand and a restore stay" do
       [m1, m2, _m3] = meters()
       waiting = Job.poll_round([m1, m2], 0)
       begun = Job.polled(waiting, [:read], {m1, seen(1), nil})
       {:ok, read} = Job.read_on_demand([m1, m2], [2], 0, {self(), make_ref()})
       restore = Job.restore(0, :backoff)
+      probe = Job.probe([4], 0)
 
-      assert Schedule.retired([restore, waiting, read]) == [restore, read]
+      assert Schedule.retired([restore, probe, waiting, read]) == [restore, read]
       assert Schedule.retired([begun, read]) == [begun, read]
     end
 
@@ -453,6 +454,7 @@ defmodule Alavi.Poller.ScheduleTest do
 
       assert Schedule.next([read], at(100), %{}, []) == {:step, read, []}
       assert Schedule.next([held], at(100), %{}, []) == {:wait, 400}
+      assert Schedule.next([], at(100), %{}, []) == {:wait, :infinity}
     end
   end
 end

@@ -115,6 +115,11 @@
       "description": "One item per meter and store a fill request named, once the collector has copied what the meter holds of the request's range; the entries themselves go in stored_entries, carrying the request_id. Keyed by (request_id, meter_serial, store): a resent item is a duplicate. Optional: a batch with no fill finished in it has none.",
       "type": "array",
       "items": { "$ref": "#/$defs/fill_result" }
+    },
+    "probe_reads": {
+      "description": "The reads of each probe of a unit the polling config lists under its endpoint's probe: per loaded profile, its identity reads at its own addresses. A probe runs when the endpoint's poller starts, then daily. Keyed by (endpoint, unit_id, probed_at, profile, check): a resent item is a duplicate. Optional: a batch with no probe in it has none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/probe_read" }
     }
   },
   "$defs": {
@@ -602,6 +607,87 @@
           "$ref": "#/$defs/collector_time"
         }
       }
+    },
+    "probe_read": {
+      "description": "One identity read of a probe: the words, or why there were none. A profile's reads stop at a failure that ends a meter's reads (a timeout, a gateway exception), so a probe may hold fewer reads of a profile than its identity section names.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "unit_id",
+        "probed_at",
+        "profile",
+        "profile_version",
+        "check",
+        "words",
+        "reason",
+        "exception_code",
+        "detail"
+      ],
+      "properties": {
+        "endpoint": { "$ref": "#/$defs/endpoint" },
+        "unit_id": { "$ref": "#/$defs/unit_id" },
+        "probed_at": {
+          "description": "When the probe of this unit started, by the collector's clock: one value for every read of the probe.",
+          "$ref": "#/$defs/collector_time"
+        },
+        "profile": { "$ref": "#/$defs/profile" },
+        "profile_version": {
+          "description": "The version whose identity section names the read's table, address and count.",
+          "$ref": "#/$defs/profile_version"
+        },
+        "check": { "enum": ["product_code", "serial", "energy_unit"] },
+        "words": {
+          "description": "What the unit sent, or null when the read failed.",
+          "type": ["array", "null"],
+          "minItems": 1,
+          "maxItems": 125,
+          "items": { "$ref": "#/$defs/word" }
+        },
+        "reason": {
+          "description": "Why the read failed, as a missed read's reason, or null when it gave words.",
+          "enum": [
+            null,
+            "timeout",
+            "closed",
+            "exception",
+            "invalid_request",
+            "unexpected_response",
+            "malformed_response",
+            "bad_crc",
+            "malformed_frame",
+            "socket",
+            "unreachable"
+          ]
+        },
+        "exception_code": {
+          "description": "The Modbus exception code when reason is exception, else null.",
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 255
+        },
+        "detail": {
+          "description": "More about the reason, for people (a socket error), or null.",
+          "type": ["string", "null"],
+          "maxLength": 200
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "words": { "type": "array" },
+            "reason": { "const": null },
+            "exception_code": { "type": "null" },
+            "detail": { "type": "null" }
+          }
+        },
+        {
+          "properties": {
+            "words": { "type": "null" },
+            "reason": { "type": "string" }
+          }
+        }
+      ]
     }
   }
 }

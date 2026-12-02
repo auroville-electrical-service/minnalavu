@@ -14,6 +14,9 @@ defmodule Alavi.Poller.Job do
   copied, a selector session opened or closed, a meter's clock read, so polls
   and reads on demand go between them.
 
+  A probe (`probe/2`) is one step per unit it probes: every loaded
+  profile's identity reads at that unit.
+
   A restore (`restore/2`) is one step, putting back the selectors a session
   saved (`Alavi.Selectors.Session.restore/3`); while it waits to be retried,
   `not_before` holds it back, and `held` says whether for a connection or
@@ -40,11 +43,12 @@ defmodule Alavi.Poller.Job do
     :not_before,
     :held,
     :copy,
-    :unreached
+    :unreached,
+    :probe_left
   ]
   defstruct @enforce_keys
 
-  @type kind :: :poll_round | :read_on_demand | :restore | :copy
+  @type kind :: :poll_round | :read_on_demand | :restore | :copy | :probe
   @type held :: :connection | :backoff
   @typedoc "Who asked for a read on demand, and the reference they are told it by."
   @type requester :: {pid(), reference()}
@@ -54,7 +58,8 @@ defmodule Alavi.Poller.Job do
   reads stopped (`nil` when they did not), for its names step.
   """
   @type identified :: {Meter.t(), Identity.observed(), term()}
-  @type step :: {:meter, Meter.t()} | {:names, identified()} | {:copy, Run.t()}
+  @type step ::
+          {:meter, Meter.t()} | {:names, identified()} | {:copy, Run.t()} | {:probe, 1..247}
 
   @type t :: %__MODULE__{
           kind: kind(),
@@ -69,7 +74,8 @@ defmodule Alavi.Poller.Job do
           not_before: integer() | nil,
           held: held() | nil,
           copy: Run.t() | nil,
-          unreached: [1..247]
+          unreached: [1..247],
+          probe_left: [1..247]
         }
 
   @doc "A round over `meters`, started at `started` (monotonic milliseconds)."
@@ -88,7 +94,8 @@ defmodule Alavi.Poller.Job do
       not_before: nil,
       held: nil,
       copy: nil,
-      unreached: []
+      unreached: [],
+      probe_left: []
     }
   end
 
@@ -104,6 +111,17 @@ defmodule Alavi.Poller.Job do
   @doc "The copy's run after its step."
   @spec copied(t(), Run.t()) :: t()
   def copied(%__MODULE__{kind: :copy} = job, run), do: %{job | copy: run}
+
+  # contract: test/alavi/poller/job_test.exs "probe/2"
+  @doc "A probe of `units`, started at `started` (monotonic milliseconds)."
+  @spec probe([1..247, ...], integer()) :: t()
+  def probe([_ | _] = units, started),
+    do: %{poll_round([], started) | kind: :probe, probe_left: units}
+
+  @doc "The probe's step at its first unit left done."
+  @spec probed(t()) :: t()
+  def probed(%__MODULE__{kind: :probe, probe_left: [_ | rest]} = job),
+    do: %{job | probe_left: rest}
 
   # contract: test/alavi/poller/job_test.exs "restore/2"
   @doc "A restore of an endpoint's owed selectors, not run before `not_before` (monotonic milliseconds)."
@@ -146,6 +164,7 @@ defmodule Alavi.Poller.Job do
   def next(%__MODULE__{kind: :copy, copy: run}),
     do: if(Run.done?(run), do: :done, else: {:copy, run})
 
+  def next(%__MODULE__{kind: :probe, probe_left: [unit | _]}), do: {:probe, unit}
   def next(%__MODULE__{meters_left: [meter | _]}), do: {:meter, meter}
   def next(%__MODULE__{names_left: [identified | _]}), do: {:names, identified}
   def next(%__MODULE__{}), do: :done

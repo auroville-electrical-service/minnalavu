@@ -662,6 +662,70 @@ defmodule Alavi.EndToEndTest do
     assert detail =~ third and detail =~ second
   end
 
+  test "a unit with no profile is served as a probe, its identity reads land raw and identify it, " <>
+         "and once its profile is set from them it is polled",
+       ctx do
+    {id, token} = new_collector!()
+    {_sim, port} = start_sim!(:tcp)
+    register_endpoint!(id, "ep", port)
+
+    sql!("""
+    SELECT to_json(admin.register_target(endpoint_id => '#{id}_ep', unit_id => 3,
+      valid_from => '2026-01-01Z', profile => NULL, interval_ms => NULL, retry_ms => NULL))
+    """)
+
+    endpoints = [endpoint(port, "tcp", [], %{"probe" => [3]})]
+    {:ok, local} = Digest.digest(document(endpoints))
+    keeper = [digest: local, profiles: profiles(), name: Alavi.ConfigKeeper]
+    start_collector!(ctx.tmp_dir, endpoints, token, [], &DateTime.utc_now/0, keeper)
+
+    identities = fn ->
+      rows!("""
+      SELECT profile, product_code, serial, accepted, answered FROM health.target_identities
+      WHERE endpoint_id = '#{id}_ep' AND unit_id = 3 ORDER BY profile
+      """)
+    end
+
+    await!("the probe's reads stored and decoded", fn -> length(identities.()) == 2 end)
+
+    assert identities.() == [
+             %{
+               "profile" => "elite_440",
+               "product_code" => nil,
+               "serial" => nil,
+               "accepted" => false,
+               "answered" => true
+             },
+             %{
+               "profile" => "elite_500",
+               "product_code" => "E500C-5102",
+               "serial" => "SIM-3",
+               "accepted" => true,
+               "answered" => true
+             }
+           ]
+
+    assert [%{"reads" => 6, "kinds" => ["product_code", "serial", "energy_unit"]}] =
+             rows!("""
+             SELECT count(*) AS reads, array_agg(DISTINCT identity_check ORDER BY identity_check) AS kinds
+             FROM store.probe_reads WHERE collector_id = '#{id}'
+             """)
+
+    assert rows!("SELECT kind FROM health.problems WHERE endpoint_id = '#{id}_ep'") ==
+             [%{"kind" => "target_identified"}]
+
+    sql!("SELECT to_json(admin.profile_target_from_probe('#{id}_ep', 3))")
+
+    await!("the identified meter polled under its profile", fn ->
+      match?(
+        [%{"profile" => "elite_500", "meter_serial" => "SIM-3"} | _],
+        rows!("""
+        SELECT profile, meter_serial FROM store.readings WHERE collector_id = '#{id}'
+        """)
+      )
+    end)
+  end
+
   defp register_endpoint!(id, name, port) do
     sql!("""
     SELECT to_json(admin.register_endpoint(

@@ -2,12 +2,15 @@ defmodule Alavi.Config.Endpoint do
   @moduledoc """
   One IP endpoint in front of an RS-485 chain, and how to poll it; the fields
   are described in `contract/config/config.v1.schema.json`. `max_timeouts` is
-  nil for RTU over TCP.
+  nil for RTU over TCP. `probe` is the units with no profile, and
+  `probe_profiles` every loaded profile with an identity section, by name,
+  whose identity reads a probe makes; none when nothing is probed.
   """
 
   alias Alavi.Config.{Fields, Meter, Schema}
   alias Alavi.Modbus.Framing
   alias Alavi.Profile
+  alias Alavi.Profile.Identity
 
   @enforce_keys [
     :host,
@@ -20,7 +23,9 @@ defmodule Alavi.Config.Endpoint do
     :busy_backoff_ms,
     :reconnect_backoff_ms,
     :copy,
-    :meters
+    :meters,
+    :probe,
+    :probe_profiles
   ]
   defstruct @enforce_keys
 
@@ -35,7 +40,9 @@ defmodule Alavi.Config.Endpoint do
           busy_backoff_ms: non_neg_integer(),
           reconnect_backoff_ms: %{min: pos_integer(), max: pos_integer()},
           copy: boolean(),
-          meters: [Meter.t(), ...]
+          meters: [Meter.t()],
+          probe: [1..247],
+          probe_profiles: [Profile.t()]
         }
 
   @path ["endpoints"]
@@ -53,6 +60,7 @@ defmodule Alavi.Config.Endpoint do
   @backoff_max Schema.range(@path ++ ["reconnect_backoff_ms", "max"])
   @interval Schema.range(@path ++ ["interval_ms"])
   @retry Schema.range(@path ++ ["retry_ms"])
+  @unit Schema.range(@path ++ ["meters", "unit_id"])
 
   # contract: test/alavi/config_test.exs "parse/2"
   @doc false
@@ -71,13 +79,9 @@ defmodule Alavi.Config.Endpoint do
          {:ok, interval} <- Fields.interval(entry, "interval_ms", @interval),
          {:ok, retry} <- Fields.integer(entry, "retry_ms", @retry),
          {:ok, copy} <- Fields.boolean(entry, "copy"),
-         {:ok, meters} <-
-           Fields.each(
-             entry,
-             "meters",
-             &Meter.parse(&1, %{interval_ms: interval, retry_ms: retry}, profiles)
-           ),
-         :ok <- Fields.unique(meters, & &1.unit_id, "unit_id") do
+         {:ok, meters} <- meters(entry, %{interval_ms: interval, retry_ms: retry}, profiles),
+         :ok <- Fields.unique(meters, & &1.unit_id, "unit_id"),
+         {:ok, probe} <- probe(entry, meters) do
       {:ok,
        %__MODULE__{
          host: host,
@@ -90,12 +94,50 @@ defmodule Alavi.Config.Endpoint do
          busy_backoff_ms: busy,
          reconnect_backoff_ms: backoff,
          copy: copy,
-         meters: meters
+         meters: meters,
+         probe: probe,
+         probe_profiles: probe_profiles(probe, profiles)
        }}
     end
   end
 
   def parse(_entry, _profiles), do: {:error, "endpoint entry is not an object"}
+
+  # An endpoint may have no meters when it probes units.
+  defp meters(%{"meters" => [], "probe" => _}, _endpoint, _profiles), do: {:ok, []}
+
+  defp meters(entry, endpoint, profiles),
+    do: Fields.each(entry, "meters", &Meter.parse(&1, endpoint, profiles))
+
+  defp probe(entry, _meters) when not is_map_key(entry, "probe"), do: {:ok, []}
+
+  defp probe(%{"probe" => [_ | _] = units}, meters) do
+    polled = MapSet.new(meters, & &1.unit_id)
+
+    cond do
+      not Enum.all?(units, &(is_integer(&1) and &1 in @unit)) ->
+        {:error, "probe must list unit IDs, integers from #{@unit.first} to #{@unit.last}"}
+
+      Enum.any?(units, &(&1 in polled)) ->
+        {:error,
+         "probe: unit #{Enum.find(units, &(&1 in polled))} is also a meter; a unit is probed " <>
+           "or polled, not both"}
+
+      true ->
+        with :ok <- Fields.unique(units, & &1, "probed unit"), do: {:ok, units}
+    end
+  end
+
+  defp probe(_entry, _meters), do: {:error, "probe must be a non-empty list of unit IDs"}
+
+  defp probe_profiles([], _profiles), do: []
+
+  defp probe_profiles(_probe, profiles) do
+    profiles
+    |> Map.values()
+    |> Enum.reject(&Identity.empty?(&1.identity))
+    |> Enum.sort_by(& &1.name)
+  end
 
   defp max_timeouts(entry, :tcp), do: Fields.integer(entry, "max_timeouts", @max_timeouts)
 

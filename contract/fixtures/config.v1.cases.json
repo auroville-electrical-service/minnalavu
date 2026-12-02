@@ -56,7 +56,12 @@
     { "name": "a serial with a tab", "path": ["endpoints", 0, "meters", 0, "serial"], "value": "EX\t0001", "by": ["schema", "parser", "registry"] },
     { "name": "a serial that is not ASCII", "path": ["endpoints", 0, "meters", 0, "serial"], "value": "EX-0001é", "by": ["schema", "parser", "registry"] },
     { "name": "a serial longer than its profile's registers hold", "path": ["endpoints", 0, "meters", 0, "serial"], "value": "EX-000001", "by": ["parser"] },
-    { "name": "a repeated serial", "path": ["endpoints", 1, "meters", 0, "serial"], "value": "EX-00001", "by": ["parser"] }
+    { "name": "a repeated serial", "path": ["endpoints", 1, "meters", 0, "serial"], "value": "EX-00001", "by": ["parser"] },
+    { "name": "an empty probe list", "path": ["endpoints", 0, "probe"], "value": [], "by": ["schema", "parser"] },
+    { "name": "a unit probed twice", "path": ["endpoints", 0, "probe"], "value": [4, 4], "by": ["schema", "parser"] },
+    { "name": "a probed unit as a string", "path": ["endpoints", 0, "probe"], "value": ["4"], "by": ["schema", "parser"] },
+    { "name": "a probe list as a number", "path": ["endpoints", 0, "probe"], "value": 4, "by": ["schema", "parser"] },
+    { "name": "a unit both probed and a meter", "path": ["endpoints", 0, "probe"], "value": [1], "by": ["parser"] }
   ],
   "valid": [
     {
@@ -149,6 +154,19 @@
     {
       "name": "a repeated unit id on another endpoint",
       "changes": [{ "path": ["endpoints", 1, "meters", 0, "unit_id"], "value": 1 }],
+      "by": ["schema", "parser"]
+    },
+    {
+      "name": "a probed unit",
+      "changes": [{ "path": ["endpoints", 0, "probe"], "value": [4] }],
+      "by": ["schema", "parser", "registry"]
+    },
+    {
+      "name": "an endpoint with probed units and no meters",
+      "changes": [
+        { "path": ["endpoints", 1, "meters"], "value": [] },
+        { "path": ["endpoints", 1, "probe"], "value": [2, 7] }
+      ],
       "by": ["schema", "parser"]
     }
   ]

@@ -4,7 +4,7 @@ defmodule Alavi.PollerTest do
   import Alavi.PollerCase
   import ExUnit.CaptureLog, only: [with_log: 1]
 
-  alias Alavi.{LatencyDay, MissedRead, Reading}
+  alias Alavi.{LatencyDay, MissedRead, ProbeRead, Reading}
   alias Alavi.Poller.Latency
 
   @moduletag :capture_log
@@ -209,6 +209,81 @@ defmodule Alavi.PollerTest do
       send(pid, {:timeout, make_ref(), :inet})
       for _ <- 1..3, do: assert([%Reading{} | _] = recorded!())
       assert [{_, ^pid, _, _}] = Supervisor.which_children(sup)
+    end
+  end
+
+  describe "start_link/1, probe" do
+    defp probed!(timeout \\ 2_000),
+      do: Enum.map(recorded!(timeout), &{&1.profile, &1.check, &1.outcome})
+
+    defp probe!(endpoints, every_ms) do
+      opts = [
+        config: config!(endpoints),
+        sink: {Alavi.TestSink, self()},
+        clock: fn -> ~U[2026-12-02 05:00:00.5Z] end,
+        raw_log: raw_log(),
+        status: no_status(),
+        selectors_dir: selectors_dir!(),
+        connect_spacing_ms: 0,
+        probe_every_ms: every_ms
+      ]
+
+      start_supervised!({Alavi.Pollers, opts})
+    end
+
+    test "after the round, each probed unit gets every profile's identity reads, kept raw, " <>
+           "a failure that ends a meter's reads ending that profile's" do
+      {_sim, port} = start_sim!(:tcp, missing_units: :gateway_error)
+      changes = %{"probe" => [1, 3, 9]}
+      probe!([endpoint(port, "tcp", [meter(2, "elite_440")], changes)], 86_400_000)
+
+      assert [%Reading{unit_id: 2} | _] = recorded!()
+
+      assert [%ProbeRead{unit_id: 1, probed_at: ~U[2026-12-02 05:00:00.5Z]} = first | _] =
+               recorded = recorded!()
+
+      assert first.endpoint == %{host: "127.0.0.1", port: port}
+      assert %{profile_version: 2} = first
+
+      assert Enum.map(recorded, &{&1.profile, &1.check, &1.outcome}) == [
+               {"elite_440", :product_code,
+                {:ok, [17_740, 18_772, 17_716, 13_360, 11_572, 13_365]}},
+               {"elite_440", :serial, {:ok, [21_321, 19_757, 12_544, 0]}},
+               {"elite_440", :energy_unit, {:ok, [256]}},
+               {"elite_500", :product_code, {:error, {:exception, 2}}},
+               {"elite_500", :serial, {:error, {:exception, 2}}},
+               {"elite_500", :energy_unit, {:error, {:exception, 2}}}
+             ]
+
+      assert [{"elite_440", :product_code, {:error, {:exception, 2}}} | _] = probed!()
+
+      assert probed!() == [
+               {"elite_440", :product_code, {:error, {:exception, 0x0B}}},
+               {"elite_500", :product_code, {:error, {:exception, 0x0B}}}
+             ]
+
+      refute_receive {:recorded, _}, 200
+    end
+
+    test "an endpoint with no meters probes its units, and again probe_every_ms later" do
+      {_sim, port} = start_sim!(:tcp)
+      probe!([endpoint(port, "tcp", [], %{"probe" => [3]})], 300)
+
+      assert [{"elite_440", :product_code, {:error, {:exception, 2}}} | _] = probed!()
+      refute_receive {:recorded, _}, 150
+      assert [{"elite_440", :product_code, {:error, {:exception, 2}}} | _] = probed!(1_000)
+    end
+
+    test "an endpoint down in a probe gives each profile one unreachable read" do
+      port = refusing_port!()
+      probe!([endpoint(port, "tcp", [], %{"probe" => [3]})], 86_400_000)
+
+      refused = refused()
+
+      assert [
+               {"elite_440", :product_code, {:error, {:unreachable, {:socket, ^refused}}}},
+               {"elite_500", :product_code, {:error, {:unreachable, {:socket, ^refused}}}}
+             ] = probed!()
     end
   end
 

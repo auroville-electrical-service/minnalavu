@@ -236,6 +236,12 @@ FROM unnest(ARRAY[
   $q$DELETE FROM store.meter_clock_reads$q$,
   $q$SELECT store.check_copied_catalog('{}')$q$,
   $q$SELECT store.batch_stored_entries('{}')$q$,
+  'SELECT * FROM store.probe_reads',
+  'SELECT * FROM store.profile_identity',
+  $q$DELETE FROM store.probe_reads$q$,
+  $q$SELECT store.check_probe_catalog('{}')$q$,
+  $q$SELECT store.batch_probe_reads('{}')$q$,
+  $q$SELECT admin.profile_target_from_probe('e', 1)$q$,
   $q$SELECT admin.create_collector('sqltest_intruder')$q$,
   $q$SELECT admin.retire_meter('SQLREG-0001', now())$q$,
   $q$SELECT admin.register_target('e', 1, now(), 'elite_440', NULL, NULL)$q$,
@@ -275,8 +281,9 @@ SELECT pg_temp.is(
   'collector_clocks, collectors, copy_meters, copy_stores, copy_targets, endpoint_latency, '
   || 'endpoint_timeouts, endpoints, energy_drops, meter_clock_offsets, meter_clock_read_conflicts, '
   || 'meter_clock_reads, meter_clock_steps, meter_clocks, meter_firmware, meter_rounds, '
-  || 'meters, misplaced_serials, missed_snapshots, place_serials, problem_kinds, problems, '
-  || 'stored_entries, stored_entry_conflicts, targets, thresholds, unregistered_serial_places, '
+  || 'meters, misplaced_serials, missed_snapshots, place_serials, probed_targets, problem_kinds, '
+  || 'problems, stored_entries, stored_entry_conflicts, target_identities, targets, thresholds, '
+  || 'unregistered_serial_places, '
   || 'unregistered_serials',
   'health holds exactly these health views');
 
@@ -393,6 +400,8 @@ FROM unnest(ARRAY[
   'SELECT * FROM health.meter_clocks',
   'SELECT * FROM health.copy_meters',
   'SELECT * FROM health.meter_rounds',
+  'SELECT * FROM health.target_identities',
+  'SELECT * FROM health.probed_targets',
   'SELECT * FROM meter_stores.history',
   'SELECT * FROM meter_stores.history_conflicts',
   'SELECT * FROM meter_stores.load_survey',
@@ -418,6 +427,9 @@ FROM unnest(ARRAY[
   'SELECT * FROM store.stored_entry_conflicts',
   'SELECT * FROM store.meter_clock_reads',
   'SELECT * FROM store.meter_clock_read_conflicts',
+  'SELECT * FROM store.probe_reads',
+  'SELECT * FROM store.profile_identity',
+  $q$SELECT admin.profile_target_from_probe('e', 1)$q$,
   $q$DELETE FROM store.stored_entries$q$,
   $q$SELECT admin.load_latency_buckets('{"version": 99, "bounds_ms": [1]}')$q$,
   'SELECT * FROM registry.meter_versions',

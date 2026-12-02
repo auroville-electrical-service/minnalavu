@@ -13,6 +13,18 @@ defmodule Alavi.Poller.JobTest do
 
   defp seen(unit), do: %{serial: "SIM-#{unit}", product_code: "ELITE440-445"}
 
+  describe "probe/2" do
+    test "touches no meter and records nothing: a step per unit, in order, then done" do
+      job = Job.probe([4, 9], 0)
+
+      assert %Job{kind: :probe, meters: [], events: [], not_before: nil} = job
+      assert Job.ready?(job, 0)
+      assert Job.next(job) == {:probe, 4}
+      assert job |> Job.probed() |> Job.next() == {:probe, 9}
+      assert job |> Job.probed() |> Job.probed() |> Job.next() == :done
+    end
+  end
+
   describe "restore/2" do
     test "touches no meter, records nothing, and is ready only from its time" do
       job = Job.restore(50, :backoff)

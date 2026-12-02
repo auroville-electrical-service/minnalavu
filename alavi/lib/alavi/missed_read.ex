@@ -47,7 +47,7 @@ defmodule Alavi.MissedRead do
   # contract: test/alavi/wire_test.exs "MissedRead.to_wire/1"
   @spec to_wire(t()) :: %{String.t() => term()}
   def to_wire(%__MODULE__{} = m) do
-    {reason, code, detail} = reason(m.reason)
+    {reason, code, detail} = wire_reason(m.reason)
 
     %{
       "endpoint" => %{"host" => m.endpoint.host, "port" => m.endpoint.port},
@@ -76,12 +76,17 @@ defmodule Alavi.MissedRead do
     :malformed_frame
   ]
 
-  defp reason({:exception, code}), do: {"exception", code, nil}
-  defp reason({:socket, why}), do: {"socket", nil, detail(why)}
-  defp reason({:unreachable, {:socket, why}}), do: {"unreachable", nil, detail(why)}
-  defp reason({:decode, why}), do: {"decode", nil, Atom.to_string(why)}
-  defp reason({:profile_mismatch, why}), do: {"profile_mismatch", nil, String.slice(why, 0, 200)}
-  defp reason(plain) when plain in @plain, do: {Atom.to_string(plain), nil, nil}
+  @doc "A reason as the batch carries it: the reason, its exception code and its detail."
+  @spec wire_reason(reason()) :: {String.t(), 1..255 | nil, String.t() | nil}
+  def wire_reason({:exception, code}), do: {"exception", code, nil}
+  def wire_reason({:socket, why}), do: {"socket", nil, detail(why)}
+  def wire_reason({:unreachable, {:socket, why}}), do: {"unreachable", nil, detail(why)}
+  def wire_reason({:decode, why}), do: {"decode", nil, Atom.to_string(why)}
+
+  def wire_reason({:profile_mismatch, why}),
+    do: {"profile_mismatch", nil, String.slice(why, 0, 200)}
+
+  def wire_reason(plain) when plain in @plain, do: {Atom.to_string(plain), nil, nil}
 
   defp detail(why) when is_atom(why), do: Atom.to_string(why)
   defp detail(why), do: why |> inspect() |> String.slice(0, 200)

@@ -20,6 +20,7 @@ defmodule Alavi.Buffer.Codec do
     LatencyDay,
     MeterClockRead,
     MissedRead,
+    ProbeRead,
     Reading,
     Sink,
     StoredEntry
@@ -139,6 +140,11 @@ defmodule Alavi.Buffer.Codec do
   defp encode_event(%MeterClockRead{} = r) do
     {:meter_clock_read, r.endpoint.host, r.endpoint.port, r.unit_id, r.meter_serial, r.profile,
      r.profile_version, naive(r.meter_time), iso(r.collector_at)}
+  end
+
+  defp encode_event(%ProbeRead{} = p) do
+    {:probe_read, p.endpoint.host, p.endpoint.port, p.unit_id, iso(p.probed_at), p.profile,
+     p.profile_version, p.check, p.outcome}
   end
 
   defp decode_event(
@@ -273,6 +279,21 @@ defmodule Alavi.Buffer.Codec do
       profile_version: version,
       meter_time: NaiveDateTime.from_iso8601!(meter_time),
       collector_at: datetime(collector_at)
+    }
+  end
+
+  defp decode_event(
+         {:probe_read, host, port, unit_id, probed_at, profile, version, check, outcome}
+       )
+       when check in [:product_code, :serial, :energy_unit] do
+    %ProbeRead{
+      endpoint: %{host: host, port: port},
+      unit_id: unit_id,
+      probed_at: datetime(probed_at),
+      profile: profile,
+      profile_version: version,
+      check: check,
+      outcome: outcome
     }
   end
 

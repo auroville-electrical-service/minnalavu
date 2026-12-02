@@ -22,6 +22,7 @@ SELECT pg_temp.is((SELECT answer FROM answers WHERE name = 'first') - 'first_rec
     "latency": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "stored_entries": {"received": 3, "inserted": 3, "duplicate": 0, "conflicting": 0},
     "meter_clock_reads": {"received": 1, "inserted": 1, "duplicate": 0, "conflicting": 0},
+    "probe_reads": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "fill_results": {"received": 0, "inserted": 0, "duplicate": 0, "unlinked": 0}}'::jsonb,
   'a new batch is stored, and the answer counts what was inserted');
 
@@ -85,6 +86,7 @@ SELECT pg_temp.is((SELECT answer FROM answers WHERE name = 'resent') - 'first_re
     "latency": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "stored_entries": {"received": 3, "inserted": 0, "duplicate": 3, "conflicting": 0},
     "meter_clock_reads": {"received": 1, "inserted": 0, "duplicate": 1, "conflicting": 0},
+    "probe_reads": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "fill_results": {"received": 0, "inserted": 0, "duplicate": 0, "unlinked": 0}}'::jsonb,
   'a resent batch is accepted, and nothing in it is stored twice');
 
@@ -229,6 +231,7 @@ SELECT pg_temp.is(
     "latency": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "stored_entries": {"received": 3, "inserted": 0, "duplicate": 3, "conflicting": 0},
     "meter_clock_reads": {"received": 1, "inserted": 0, "duplicate": 1, "conflicting": 0},
+    "probe_reads": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "fill_results": {"received": 0, "inserted": 0, "duplicate": 0, "unlinked": 0}}'::jsonb,
   'missed reads at different addresses are each stored, with or without the serial read');
 
@@ -371,6 +374,100 @@ SELECT pg_temp.is(
     FROM store.firmware_reads LIMIT 1$$),
   '23502',
   'the store refuses a firmware read without a product code');
+
+-- Probe reads: one probe of unit 4, under both profiles: the 440's product
+-- code and serial answered, the 500's product code got the gateway's 0B.
+CREATE TEMP TABLE probed (batch jsonb);
+INSERT INTO probed SELECT pg_temp.changed(pg_temp.changed(:'basic',
+  '{"path": ["batch_id"], "value": "a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0"}'),
+  '{"path": ["probe_reads"], "value": [
+     {"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 4,
+      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_440", "profile_version": 2,
+      "check": "product_code", "words": [17740, 18772, 17716, 13360, 11572, 13365],
+      "reason": null, "exception_code": null, "detail": null},
+     {"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 4,
+      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_440", "profile_version": 2,
+      "check": "serial", "words": [21321, 19757, 13364, 13616],
+      "reason": null, "exception_code": null, "detail": null},
+     {"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 4,
+      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_500", "profile_version": 2,
+      "check": "product_code", "words": null,
+      "reason": "exception", "exception_code": 11, "detail": null}]}');
+
+SELECT pg_temp.is(
+  pg_temp.ingest_as('collector_sqltest_a', (SELECT batch FROM probed)) -> 'probe_reads',
+  '{"received": 3, "inserted": 3, "duplicate": 0, "conflicting": 0}',
+  'a batch''s probe reads are stored, and the answer counts them');
+
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s:%s %s %s %s %s %s %s %s %s %s %s', endpoint_host,
+                            endpoint_port, unit_id, probed_at, profile, profile_version,
+                            identity_check, coalesce(words::text, 'NULL'),
+                            coalesce(reason::text, 'NULL'), coalesce(exception_code::text, 'NULL'),
+                            collector_id, batch_id), '; '
+                     ORDER BY profile, identity_check)
+   FROM store.probe_reads),
+  '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_440 2 product_code '
+  || '{17740,18772,17716,13360,11572,13365} NULL NULL sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0; '
+  || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_440 2 serial {21321,19757,13364,13616} '
+  || 'NULL NULL sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0; '
+  || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_500 2 product_code NULL exception 11 '
+  || 'sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0',
+  'probe reads keep their words or their failure as sent, where and when the probe ran, the '
+  || 'calling collector and their batch');
+
+SELECT pg_temp.is(
+  pg_temp.ingest_as('collector_sqltest_a',
+    jsonb_set((SELECT batch FROM probed), '{batch_id}', '"a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1"'))
+    -> 'probe_reads',
+  '{"received": 3, "inserted": 0, "duplicate": 3, "conflicting": 0}',
+  'probe reads already stored are not stored again from another batch');
+
+SELECT pg_temp.is(
+  pg_temp.ingest_as('collector_sqltest_a',
+    pg_temp.changed(
+      jsonb_set((SELECT batch FROM probed), '{batch_id}', '"a2a2a2a2-a2a2-4a2a-8a2a-a2a2a2a2a2a2"'),
+      '{"path": ["probe_reads", 2, "exception_code"], "value": 10}')) -> 'probe_reads',
+  '{"received": 3, "inserted": 0, "duplicate": 2, "conflicting": 1}',
+  'a probe read that differs from the stored one is conflicting, and not kept');
+
+SELECT pg_temp.is(
+  pg_temp.ingest_as('collector_sqltest_b',
+    jsonb_set((SELECT batch FROM probed), '{batch_id}', '"a3a3a3a3-a3a3-4a3a-8a3a-a3a3a3a3a3a3"'))
+    -> 'probe_reads',
+  '{"received": 3, "inserted": 3, "duplicate": 0, "conflicting": 0}',
+  'the same address and time under another collector is another probe');
+
+SELECT pg_temp.is(
+  pg_temp.ingest_error('collector_sqltest_a',
+    pg_temp.changed(
+      jsonb_set((SELECT batch FROM probed), '{batch_id}', '"a4a4a4a4-a4a4-4a4a-8a4a-a4a4a4a4a4a4"'),
+      '{"path": ["probe_reads", 0, "reason"], "value": "timeout"}')),
+  'PT422: batch rejected: batch.probe_reads[0].reason must be null when there are words',
+  'a probe read with words and a reason is rejected, naming the field');
+
+SELECT pg_temp.is(
+  pg_temp.ingest_error('collector_sqltest_a',
+    pg_temp.changed(
+      jsonb_set((SELECT batch FROM probed), '{batch_id}', '"a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5"'),
+      '{"path": ["probe_reads", 2, "profile_version"], "value": 3}')),
+  'PT503: batch.probe_reads[2]: profile elite_500 version 3 has no identity loaded in the store',
+  'a probe read under a version with no identity loaded is refused with 503');
+
+SELECT pg_temp.is(
+  (SELECT count(*) FROM store.batches
+   WHERE batch_id IN ('a4a4a4a4-a4a4-4a4a-8a4a-a4a4a4a4a4a4', 'a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5')),
+  0::bigint,
+  'and nothing of their batches is stored');
+
+SELECT pg_temp.is(
+  pg_temp.sqlstate_as('postgres', $$
+    INSERT INTO store.probe_reads
+    SELECT endpoint_host, endpoint_port, unit_id, probed_at + interval '1 second', profile,
+           profile_version, identity_check, words, 'timeout', NULL, NULL, collector_id, batch_id
+    FROM store.probe_reads WHERE words IS NOT NULL LIMIT 1$$),
+  '23514',
+  'the store refuses a probe read with both words and a reason');
 
 -- The profile catalog: every reading and missed read names a register of a
 -- loaded profile version.
@@ -625,6 +722,10 @@ FROM unnest(ARRAY[
   $q$UPDATE store.firmware_reads SET software = 'SIM-SW99'$q$,
   'DELETE FROM store.firmware_reads',
   'TRUNCATE store.firmware_reads',
+  'UPDATE store.probe_reads SET exception_code = 10',
+  'DELETE FROM store.probe_reads',
+  'TRUNCATE store.probe_reads',
+  'DELETE FROM store.profile_identity',
   $q$UPDATE store.clock_checks SET server = 'x'$q$,
   'DELETE FROM store.clock_checks',
   'TRUNCATE store.clock_checks'
