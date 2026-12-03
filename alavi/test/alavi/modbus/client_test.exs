@@ -1,7 +1,7 @@
 defmodule Alavi.Modbus.ClientTest do
   use ExUnit.Case, async: true
 
-  alias Alavi.Modbus.{Client, Selector}
+  alias Alavi.Modbus.{Client, CRC, Selector}
   alias Alavi.{Profile, Reader}
   alias Simulator.Meter
 
@@ -237,6 +237,37 @@ defmodule Alavi.Modbus.ClientTest do
                Client.take_anomalies(client)
     end
 
+    test "tcp: a reply with bytes past its data keeps the connection, and a retry is answered on it" do
+      padded = <<3, 4, 0, 1, 0, 2, 0xAB, 0xCD>>
+      good = <<3, 4, 0, 1, 0, 2>>
+
+      frame = fn pdu ->
+        fn <<tid::16, _::binary>> ->
+          <<tid::16, 0::16, byte_size(pdu) + 1::16, 1, pdu::binary>>
+        end
+      end
+
+      port = replies([frame.(padded), frame.(good)])
+      {:ok, client} = Client.connect("127.0.0.1", port, :tcp, timeout: @timeout, max_timeouts: 1)
+
+      assert {:error, :malformed_response, client} = Client.read(client, 1, :holding, 199, 2)
+      assert client.socket != nil
+      assert {:ok, [1, 2], client} = Client.read(client, 1, :holding, 199, 2)
+
+      assert {[%{kind: :rejected, unit_id: 1, reason: :malformed_response, bytes: ^padded}], _} =
+               Client.take_anomalies(client)
+    end
+
+    test "rtu_over_tcp: a reply that does not parse closes the connection" do
+      port = replies([fn _request -> CRC.append(<<1, 3, 5, 0, 1, 0, 2, 0>>) end])
+
+      {:ok, client} =
+        Client.connect("127.0.0.1", port, :rtu_over_tcp, timeout: @timeout, max_timeouts: 1)
+
+      assert {:error, :malformed_response, client} = Client.read(client, 1, :holding, 199, 2)
+      assert client.socket == nil
+    end
+
     test "tcp: a malformed frame is kept as the bytes received" do
       frame = <<0, 0, 0, 7, 0, 3, 1, 4, 0>>
       port = reply_once(fn _request -> frame end)
@@ -313,7 +344,10 @@ defmodule Alavi.Modbus.ClientTest do
   end
 
   # An endpoint that answers one request with `reply.(request)`.
-  defp reply_once(reply) do
+  defp reply_once(reply), do: replies([reply])
+
+  # Answers each request on one connection with the next of `replies`, each given the request.
+  defp replies(replies) do
     {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listen)
 
@@ -321,8 +355,12 @@ defmodule Alavi.Modbus.ClientTest do
       {Task,
        fn ->
          {:ok, socket} = :gen_tcp.accept(listen)
-         {:ok, request} = :gen_tcp.recv(socket, 0)
-         :ok = :gen_tcp.send(socket, reply.(request))
+
+         for reply <- replies do
+           {:ok, request} = :gen_tcp.recv(socket, 0)
+           :ok = :gen_tcp.send(socket, reply.(request))
+         end
+
          Process.sleep(:infinity)
        end},
       id: make_ref()

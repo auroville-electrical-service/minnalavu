@@ -64,7 +64,7 @@ defmodule Simulator.Server do
         {:reply, {{:reply, reply}, state.faults}, change(state, unit_id, fn _ -> meter end)}
 
       response ->
-        {:reply, {response, state.faults}, state}
+        padded(response, unit_id, pdu, state)
     end
   end
 
@@ -113,6 +113,22 @@ defmodule Simulator.Server do
   # The fill's last connect times out, and that can leave gen_tcp's timer
   # message behind (`inet:stop_timer/1` flushes it with `after 0`).
   def handle_info({:timeout, _timer, :inet}, state), do: {:noreply, state}
+
+  # A read's reply with two bytes past its data, while its fault counts any left.
+  defp padded({:reply, <<fc, _::binary>> = reply}, unit_id, <<fc, address::16, _::binary>>, state)
+       when fc in [3, 4] do
+    case state.faults.padded_reads do
+      %{{^unit_id, ^address} => n} when n > 0 ->
+        reads = Map.put(state.faults.padded_reads, {unit_id, address}, n - 1)
+        faults = %{state.faults | padded_reads: reads}
+        {:reply, {{:reply, reply <> <<0xAB, 0xCD>>}, faults}, %{state | faults: faults}}
+
+      _ ->
+        {:reply, {{:reply, reply}, state.faults}, state}
+    end
+  end
+
+  defp padded(response, _unit_id, _pdu, state), do: {:reply, {response, state.faults}, state}
 
   @impl true
   def terminate(_reason, state), do: :gen_tcp.close(state.listen)

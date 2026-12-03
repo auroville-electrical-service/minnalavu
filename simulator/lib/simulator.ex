@@ -89,6 +89,7 @@ defmodule Simulator do
     changes = Keyword.update(changes, :lost_writes, nil, &MapSet.new/1)
     changes = Keyword.update(changes, :refused_writes, nil, &Map.new/1)
     changes = Keyword.update(changes, :dropped_requests, nil, &MapSet.new/1)
+    changes = Keyword.update(changes, :padded_reads, nil, &Map.new/1)
     changes = Enum.reject(changes, fn {_k, v} -> is_nil(v) end)
     GenServer.call(sim, {:faults, changes})
   end

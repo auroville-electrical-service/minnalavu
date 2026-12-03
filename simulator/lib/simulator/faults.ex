@@ -25,6 +25,9 @@ defmodule Simulator.Faults do
   - `dropped_requests`: a request that starts at one of these
     `{unit_id, address}`, read or write, closes the connection unanswered,
     as a gateway that drops its link mid-copy.
+  - `padded_reads`: the next `n` reads that start at one of these
+    `{unit_id, address}` are answered with two bytes past their data, inside
+    the frame (as some Modbus TCP gateways send), each counting `n` down.
   - `busy`: every request gets exception 06, server device busy.
   - `noise`: bytes sent before each RTU response, like a stray byte at RS-485
     bus turnaround. Modbus TCP responses are unaffected.
@@ -38,6 +41,7 @@ defmodule Simulator.Faults do
             lost_writes: MapSet.new(),
             refused_writes: %{},
             dropped_requests: MapSet.new(),
+            padded_reads: %{},
             busy: false,
             bad_crc: false,
             delay_ms: 0,
@@ -52,6 +56,7 @@ defmodule Simulator.Faults do
           lost_writes: MapSet.t({1..247, 0..0xFFFF}),
           refused_writes: %{optional({1..247, 0..0xFFFF}) => 1..255},
           dropped_requests: MapSet.t({1..247, 0..0xFFFF}),
+          padded_reads: %{optional({1..247, 0..0xFFFF}) => non_neg_integer()},
           busy: boolean(),
           bad_crc: boolean(),
           delay_ms: non_neg_integer(),

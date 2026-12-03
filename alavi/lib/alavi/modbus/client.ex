@@ -177,7 +177,7 @@ defmodule Alavi.Modbus.Client do
     case PDU.parse_response(table, count, pdu) do
       {:ok, words} -> {:ok, words, %{client | timeouts: 0}}
       {:error, {:exception, _} = reason} -> fail(client, reason)
-      {:error, reason} -> client |> rejected(unit_id, reason, pdu) |> fail(reason)
+      {:error, reason} -> client |> rejected(unit_id, reason, pdu) |> malformed(reason)
     end
   end
 
@@ -186,6 +186,15 @@ defmodule Alavi.Modbus.Client do
     do: {:error, reason, client}
 
   defp parse({:error, reason, client}, _unit_id, _table, _count), do: fail(client, reason)
+
+  # A TCP reply is taken whole by its length, under the request's transaction
+  # id and unit, so one that does not parse (a gateway's trailing bytes) leaves
+  # the stream in step: a retry may be answered on it. An RTU frame has no id
+  # to tell a retry's reply from what this one left behind.
+  defp malformed(%{framing: :tcp} = client, reason),
+    do: {:error, reason, %{client | timeouts: 0}}
+
+  defp malformed(client, reason), do: fail(client, reason)
 
   defp echoed({:ok, pdu, client}, unit_id, request) do
     case Selector.parse_reply(request, pdu) do

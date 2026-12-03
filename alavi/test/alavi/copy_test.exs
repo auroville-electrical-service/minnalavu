@@ -497,6 +497,46 @@ defmodule Alavi.CopyTest do
       end
     end
 
+    test "a reply with bytes past its data mid-copy is read again on the same connection, " <>
+           "and the copy goes on with no restore owed",
+         ctx do
+      {_agent, clock} = clock!()
+      {sim, endpoint} = start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
+      # The first read of a load-survey day's values, padded once.
+      Simulator.faults(sim, padded_reads: [{{1, 807}, 1}])
+
+      capture_log(fn ->
+        {:done, events} = night!()
+        assert length(stored(events, :history)) == 6 * 8
+        assert keys(stored(events, :load_survey)) == Enum.sort(@survey_445)
+      end)
+
+      refute_received {:"$gen_cast", {:selectors, ^endpoint, {:owed, _, _}}}
+      assert Store.owed(ctx.tmp_dir, endpoint) == :none
+      assert {:ok, %{load_survey: _}} = copied(ctx, "SIM-1")
+    end
+
+    test "replies with bytes past their data beyond the endpoint's retries skip that store, " <>
+           "its session closed on the same connection; the rest is copied",
+         ctx do
+      {_agent, clock} = clock!()
+      {sim, endpoint} = start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
+      Simulator.faults(sim, padded_reads: [{{1, 807}, 1_000}])
+
+      capture_log(fn ->
+        {:done, events} = night!()
+        assert length(stored(events, :history)) == 6 * 8
+        assert stored(events, :load_survey) == []
+      end)
+
+      assert_received {:"$gen_cast", {:copy, ^endpoint, {:error, 1, detail}}}
+      assert detail =~ "load_survey" and detail =~ "malformed_response"
+      refute_received {:"$gen_cast", {:selectors, ^endpoint, {:owed, _, _}}}
+      assert Store.owed(ctx.tmp_dir, endpoint) == :none
+      assert {:ok, progress} = copied(ctx, "SIM-1")
+      refute Map.has_key?(progress, :load_survey)
+    end
+
     test "a selector write the meter refuses skips that store, its session closed; the rest is copied",
          ctx do
       {_agent, clock} = clock!()
