@@ -61,11 +61,18 @@ contract or `central/`.
 
 ## Hard rules
 
-- **Read-only Modbus, with one named exception.** Function codes 03/04 only,
-  except `Alavi.Modbus.Selector`: one selector register per write (which
-  stored history, snapshot or load-survey entry a meter shows), only from its
-  allowlist, with its model's function code and a value in range, sent only
-  through `Alavi.Selectors.Session`, which saves the values to put back first.
+- **Read-only Modbus, with two named exceptions.** Function codes 03/04 only,
+  except:
+  - `Alavi.Modbus.Selector`: one selector register per write (which
+    stored history, snapshot or load-survey entry a meter shows), only from its
+    allowlist, with its model's function code and a value in range, sent only
+    through `Alavi.Selectors.Session`, which saves the values to put back first.
+  - The meter clock, through one module of its own (not built yet). The
+    collector may adjust a clock by at most ±2 minutes, against its own clock
+    as an NTP check grounds it. A forced set, a step of any size, is sent only
+    on an operator's command for one meter, after that meter is copied in
+    full. Each write is stored raw with the clock read before and after it.
+
   Never write anything else to a meter.
 - **Never expose Modbus (port 502) to the internet.** Collectors only make outbound connections.
 - **Deployment data never enters git:** it lives in the gitignored `data/` and the database, not in code, fixtures or commit messages.
