@@ -15,6 +15,7 @@ defmodule Alavi.Modbus.Client do
     :timeout,
     :max_timeouts,
     trailing_crc: false,
+    gateway_retries: 0,
     transaction_id: 0,
     timeouts: 0,
     buffer: <<>>,
@@ -25,7 +26,10 @@ defmodule Alavi.Modbus.Client do
   @typedoc """
   `timeouts` counts timeouts in a row; `anomalies` are those not yet taken,
   newest first; `answered`, whether the connection has sent a byte;
-  `trailing_crc`, whether a TCP reply may carry its RTU CRC past its PDU.
+  `trailing_crc`, whether a TCP reply may carry its RTU CRC past its PDU;
+  `gateway_retries`, how many times a request the gateway answers with
+  exception 0A or 0B (it did not reach the meter) is sent again
+  (`gateway_retries/2`).
   """
   @type t :: %__MODULE__{
           socket: :gen_tcp.socket() | nil,
@@ -33,6 +37,7 @@ defmodule Alavi.Modbus.Client do
           timeout: pos_integer(),
           max_timeouts: pos_integer(),
           trailing_crc: boolean(),
+          gateway_retries: non_neg_integer(),
           transaction_id: Framing.transaction_id(),
           timeouts: non_neg_integer(),
           buffer: binary(),
@@ -86,6 +91,8 @@ defmodule Alavi.Modbus.Client do
           | {:socket, term()}
 
   @socket_opts [:binary, active: false, packet: :raw, nodelay: true]
+  # The gateway's own answer that it did not reach the meter.
+  @gateway [0x0A, 0x0B]
 
   @spec connect(String.t(), :inet.port_number(), Framing.t(), [option()]) ::
           {:ok, t()} | {:error, {:socket, term()}}
@@ -120,6 +127,17 @@ defmodule Alavi.Modbus.Client do
     %{client | socket: nil, timeouts: 0, buffer: <<>>}
   end
 
+  # contract: test/alavi/modbus/client_test.exs "gateway_retries/2"
+  @doc """
+  From now on, a read or selector write the gateway answers with exception
+  0A or 0B is sent again on the same connection, up to `retries` times,
+  before the exception is returned. A selector write sent again carries the
+  same value, so one that landed the first time changes nothing.
+  """
+  @spec gateway_retries(t(), non_neg_integer()) :: t()
+  def gateway_retries(%__MODULE__{} = client, retries) when retries >= 0,
+    do: %{client | gateway_retries: retries}
+
   # contract: test/alavi/modbus/client_test.exs "take_anomalies/1"
   @spec take_anomalies(t()) :: {[anomaly()], t()}
   def take_anomalies(%__MODULE__{anomalies: anomalies} = client),
@@ -137,9 +155,11 @@ defmodule Alavi.Modbus.Client do
       {:ok, request} ->
         frame = &Framing.encode(&1, &2, unit_id, request)
 
-        client
-        |> exchange(unit_id, PDU.function_code(table), frame)
-        |> parse(unit_id, table, count)
+        attempt(client, client.gateway_retries, fn client ->
+          client
+          |> exchange(unit_id, PDU.function_code(table), frame)
+          |> parse(unit_id, table, count)
+        end)
 
       {:error, :invalid_request} ->
         {:error, :invalid_request, client}
@@ -150,8 +170,9 @@ defmodule Alavi.Modbus.Client do
 
   # contract: test/alavi/modbus/client_test.exs "write_selector/3"
   @doc """
-  Sends one selector write, once: it is never retried here, since a write whose
-  reply was lost may have landed. Any failure but a Modbus exception closes the
+  Sends one selector write. A write whose reply was lost is never sent again,
+  since it may have landed unseen; only a gateway exception is, and only
+  under `gateway_retries/2`. Any failure but a Modbus exception closes the
   connection, so a late echo cannot be taken for another reply. Returns after
   the selector's settle time.
   """
@@ -162,9 +183,21 @@ defmodule Alavi.Modbus.Client do
   def write_selector(client, unit_id, request) when unit_id in 1..247 do
     frame = &Framing.encode_selector(&1, &2, unit_id, request)
 
-    client
-    |> exchange(unit_id, Selector.function_code(request), frame)
-    |> echoed(unit_id, request)
+    attempt(client, client.gateway_retries, fn client ->
+      client
+      |> exchange(unit_id, Selector.function_code(request), frame)
+      |> echoed(unit_id, request)
+    end)
+  end
+
+  defp attempt(client, left, request) do
+    case request.(client) do
+      {:error, {:exception, code}, client} when code in @gateway and left > 0 ->
+        attempt(client, left - 1, request)
+
+      result ->
+        result
+    end
   end
 
   defp max_timeouts(:tcp, opts), do: Keyword.fetch!(opts, :max_timeouts)

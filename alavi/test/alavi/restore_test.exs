@@ -79,6 +79,24 @@ defmodule Alavi.RestoreTest do
                {:ok, %{{1, "elite_440", :history} => 1}}
     end
 
+    test "a restore's requests that the gateway answers with 0B are sent again, " <>
+           "and it is done at its first try",
+         %{tmp_dir: dir} do
+      {sim, port} = start_sim!(:tcp)
+      :ok = Simulator.select(sim, 1, @history, 3)
+      Simulator.faults(sim, gateway_misses: [{{1, @history}, 2}])
+      owe!(dir, port)
+
+      capture_log(fn ->
+        start!(port, dir)
+        assert next!() == {:selectors, {:owed, "found at start", 0}}
+        assert next!() == {:selectors, :restored}
+      end)
+
+      assert Store.left(dir, %{host: "127.0.0.1", port: port}) ==
+               {:ok, %{{1, "elite_440", :history} => 1}}
+    end
+
     test "a failing restore is retried, the endpoint shown faulted, and polls go on as before",
          %{tmp_dir: dir} do
       {sim, port} = start_sim!(:tcp)

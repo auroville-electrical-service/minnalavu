@@ -559,6 +559,37 @@ defmodule Alavi.CopyTest do
       assert {:ok, %{load_survey: _}} = copied(ctx, "SIM-1")
     end
 
+    test "a copy's selector write and read that the gateway answers with 0B are sent again, " <>
+           "up to the endpoint's retries, and the store is copied",
+         ctx do
+      {_agent, clock} = clock!()
+      {sim, endpoint} = start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
+      Simulator.faults(sim, gateway_misses: [{{1, 801}, 2}, {{1, 807}, 2}])
+
+      {:done, events} = night!()
+      assert keys(stored(events, :load_survey)) == Enum.sort(@survey_445)
+      refute_received {:"$gen_cast", {:copy, ^endpoint, {:error, _, _}}}
+      assert Store.owed(ctx.tmp_dir, endpoint) == :none
+      assert {:ok, %{load_survey: _}} = copied(ctx, "SIM-1")
+    end
+
+    test "a gateway miss past the endpoint's retries skips that store, its session closed; the rest is copied",
+         ctx do
+      {_agent, clock} = clock!()
+      {sim, endpoint} = start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
+      Simulator.faults(sim, gateway_misses: [{{1, 807}, 1_000}])
+
+      capture_log(fn ->
+        {:done, events} = night!()
+        assert length(stored(events, :history)) == 6 * 8
+        assert stored(events, :load_survey) == []
+      end)
+
+      assert_received {:"$gen_cast", {:copy, ^endpoint, {:error, 1, detail}}}
+      assert detail =~ "load_survey" and detail =~ "exception, 11"
+      assert Store.owed(ctx.tmp_dir, endpoint) == :none
+    end
+
     test "a selector write the meter refuses skips that store, its session closed; the rest is copied",
          ctx do
       {_agent, clock} = clock!()

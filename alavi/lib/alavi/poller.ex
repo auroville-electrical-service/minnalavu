@@ -499,7 +499,7 @@ defmodule Alavi.Poller do
   end
 
   defp run(%Job{kind: :restore} = job, state) do
-    state = %{dated(state) | job: job}
+    state = for_job(%{dated(state) | job: job})
 
     case connected(state) do
       {:ok, state} ->
@@ -515,7 +515,7 @@ defmodule Alavi.Poller do
   # The job is `state.job` while its step runs; resumed, it goes back at the head.
   defp run(job, state) do
     job = stopping(job, state)
-    state = %{dated(state) | job: job}
+    state = for_job(%{dated(state) | job: job})
 
     state =
       case Job.next(job) do
@@ -550,6 +550,21 @@ defmodule Alavi.Poller do
     {run, state} = Copier.step(run, state, copy_io())
     %{state | job: Job.copied(state.job, run)}
   end
+
+  # A copy's requests, and a restore's, are sent again on a gateway exception:
+  # on a meter that answers polls it is transient, and giving up costs the
+  # meter's night, where a poll loses one round. Set for each job's step and
+  # on each connect, so no request runs under another job's setting.
+  defp gateway_retries(%{job: %Job{kind: kind}, endpoint: endpoint})
+       when kind in [:copy, :restore],
+       do: endpoint.retries
+
+  defp gateway_retries(_state), do: 0
+
+  defp for_job(%{client: %Client{} = client} = state),
+    do: %{state | client: Client.gateway_retries(client, gateway_retries(state))}
+
+  defp for_job(state), do: state
 
   defp stopping(%Job{kind: :copy, copy: run} = job, state) do
     cond do
@@ -1204,7 +1219,7 @@ defmodule Alavi.Poller do
 
     case result do
       {:ok, client} ->
-        {:ok, reconnected(%{state | client: client})}
+        {:ok, reconnected(for_job(%{state | client: client}))}
 
       {:error, reason} ->
         Logger.warning(

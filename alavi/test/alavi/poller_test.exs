@@ -86,6 +86,14 @@ defmodule Alavi.PollerTest do
       assert [%Reading{unit_id: 1} | _] = recorded!()
     end
 
+    test "a poll does not send a request again on one gateway miss: the meter is missed this round" do
+      {sim, port} = start_sim!(:tcp)
+      Simulator.faults(sim, gateway_misses: [{{1, 0}, 1}])
+      start_pollers!([endpoint(port, "tcp", [meter(1, "elite_440")])])
+
+      assert [%MissedRead{unit_id: 1, reason: {:exception, 0x0B}, attempts: 1} | _] = recorded!()
+    end
+
     test "a gateway's two-byte reply under a byte of its own is rejected as unexpected and logged, " <>
            "retried on the same connection, and the rest of the chain is read" do
       {sim, port} = start_sim!(:tcp)

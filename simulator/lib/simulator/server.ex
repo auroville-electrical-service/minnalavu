@@ -56,6 +56,14 @@ defmodule Simulator.Server do
       when fillers != nil,
       do: {:reply, {:silent, state.faults}, state}
 
+  def handle_call({:respond, unit_id, <<fc, address::16, _::binary>>}, _from, state)
+      when is_map_key(state.faults.gateway_misses, {unit_id, address}) and
+             :erlang.map_get({unit_id, address}, state.faults.gateway_misses) > 0 do
+    misses = Map.update!(state.faults.gateway_misses, {unit_id, address}, &(&1 - 1))
+    faults = %{state.faults | gateway_misses: misses}
+    {:reply, {{:reply, <<fc + 0x80, 0x0B>>}, faults}, %{state | faults: faults}}
+  end
+
   def handle_call({:respond, unit_id, pdu}, _from, state) do
     host_ms = state.now.()
 

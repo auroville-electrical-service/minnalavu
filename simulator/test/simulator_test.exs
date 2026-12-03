@@ -58,6 +58,17 @@ defmodule SimulatorTest do
       assert send_pdu(socket, 4, <<3, 801::16, 1::16>>) == <<3, 2, 3::16>>
     end
 
+    test "a gateway miss is exception 0B, as many times as set, and a missed write is not applied" do
+      {sim, port} = start_sim!()
+      Simulator.faults(sim, gateway_misses: [{{1, 801}, 2}])
+      {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
+
+      assert send_pdu(socket, 1, <<6, 801::16, 3::16>>) == <<0x86, 0x0B>>
+      assert send_pdu(socket, 2, <<3, 801::16, 1::16>>) == <<0x83, 0x0B>>
+      assert send_pdu(socket, 3, <<3, 801::16, 1::16>>) == <<3, 2, 0::16>>
+      assert send_pdu(socket, 4, <<6, 801::16, 3::16>>) == <<6, 801::16, 3::16>>
+    end
+
     test "a refused selector write is its exception and is not applied; reads there are answered" do
       {sim, port} = start_sim!()
       Simulator.faults(sim, refused_writes: [{{1, 520}, 4}])

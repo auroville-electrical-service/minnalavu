@@ -176,6 +176,55 @@ defmodule Alavi.Modbus.ClientTest do
     end
   end
 
+  describe "gateway_retries/2" do
+    test "tcp: a read the gateway answers with 0B is sent again, up to the count, on the same connection" do
+      miss = tcp_reply(1, <<0x83, 0x0B>>)
+      port = replies([miss, miss, tcp_reply(1, <<3, 2, 0, 7>>), miss, miss, miss])
+      {:ok, client} = crc_client(port, false)
+      client = Client.gateway_retries(client, 2)
+
+      assert {:ok, [7], client} = Client.read(client, 1, :holding, 0, 1)
+      assert {:error, {:exception, 0x0B}, client} = Client.read(client, 1, :holding, 0, 1)
+      assert client.socket != nil
+    end
+
+    test "tcp: a selector write the gateway answers with 0A is sent again, the same write" do
+      {:ok, day} = Selector.request("elite_440", :load_survey_day, 8, 35)
+      echo = <<6, 0x03, 0x21, 0x00, 0x08>>
+      me = self()
+
+      port =
+        replies([
+          fn request ->
+            send(me, {:sent, request})
+            tcp_reply(8, <<0x86, 0x0A>>).(request)
+          end,
+          fn request ->
+            send(me, {:sent, request})
+            tcp_reply(8, echo).(request)
+          end
+        ])
+
+      {:ok, client} = crc_client(port, false)
+      assert {:ok, _client} = client |> Client.gateway_retries(1) |> Client.write_selector(8, day)
+      assert_received {:sent, <<_::16, 0::16, 6::16, 8, ^echo::binary>>}
+      assert_received {:sent, <<_::16, 0::16, 6::16, 8, ^echo::binary>>}
+    end
+
+    test "tcp: left at its default, a gateway exception is returned at once" do
+      port = replies([tcp_reply(1, <<0x83, 0x0B>>)])
+      {:ok, client} = crc_client(port, false)
+      assert {:error, {:exception, 0x0B}, _client} = Client.read(client, 1, :holding, 0, 1)
+    end
+
+    test "tcp: any other exception is not sent again" do
+      port = replies([tcp_reply(1, <<0x83, 0x02>>)])
+      {:ok, client} = crc_client(port, false)
+      client = Client.gateway_retries(client, 2)
+      assert {:error, {:exception, 0x02}, _client} = Client.read(client, 1, :holding, 0, 1)
+    end
+  end
+
   describe "take_anomalies/1" do
     test "rtu_over_tcp: noise skipped before a reply is kept as data, for the caller" do
       ctx = start_chain(:rtu_over_tcp)
