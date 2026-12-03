@@ -321,6 +321,15 @@ defmodule Alavi.Modbus.ClientTest do
       assert {:ok, [0x7A80, 0x4934], client} = Client.read(client, 6, :holding, 803, 2)
       assert {:ok, [0x001E], client} = Client.read(client, 10, :holding, 801, 1)
       assert {:ok, [0x7A80, 0x4934], client} = Client.read(client, 7, :holding, 803, 2)
+
+      assert {[%{kind: :trimmed, unit_id: 6}, %{kind: :trimmed, unit_id: 10}] ++
+                [%{kind: :trimmed, unit_id: 7}], _} = Client.take_anomalies(client)
+    end
+
+    test "tcp, trailing_crc: a reply that parses as it came is taken as it is, and noted as nothing" do
+      port = replies([tcp_reply(6, <<3, 4, 0x7A, 0x80, 0x49, 0x34>>)])
+      {:ok, client} = crc_client(port, true)
+      assert {:ok, [0x7A80, 0x4934], client} = Client.read(client, 6, :holding, 803, 2)
       assert {[], _} = Client.take_anomalies(client)
     end
 

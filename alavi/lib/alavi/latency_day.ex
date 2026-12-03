@@ -4,7 +4,8 @@ defmodule Alavi.LatencyDay do
   `Alavi.Poller.Latency` counted it: sent when the date ends and when the
   poller stops. Counts only, never percentiles (the store computes those).
   `poller_started_at` sets apart a restart's part of a day from the part
-  before it. `late` counts the replies that came too late for their request.
+  before it. `late` counts the replies that came too late for their request;
+  `crc_trimmed`, those taken without the RTU CRC their gateway appended.
   """
 
   alias Alavi.Poller.Latency
@@ -20,7 +21,8 @@ defmodule Alavi.LatencyDay do
     :timeouts,
     :max_ms,
     :buckets,
-    :late
+    :late,
+    :crc_trimmed
   ]
   defstruct @enforce_keys
 
@@ -38,7 +40,8 @@ defmodule Alavi.LatencyDay do
           timeouts: non_neg_integer(),
           max_ms: non_neg_integer() | nil,
           buckets: [non_neg_integer(), ...],
-          late: Latency.late()
+          late: Latency.late(),
+          crc_trimmed: non_neg_integer()
         }
 
   @spec new(Reading.endpoint(), 1..247, DateTime.t(), Date.t(), Latency.counts()) :: t()
@@ -53,7 +56,8 @@ defmodule Alavi.LatencyDay do
       timeouts: counts.timeouts,
       max_ms: counts.max,
       buckets: counts.buckets,
-      late: counts.late
+      late: counts.late,
+      crc_trimmed: counts.trimmed
     }
   end
 
@@ -80,7 +84,8 @@ defmodule Alavi.LatencyDay do
         "data" => l.late.data,
         "exceptions" =>
           Map.new(l.late.exceptions, fn {code, n} -> {Integer.to_string(code), n} end)
-      }
+      },
+      "crc_trimmed" => l.crc_trimmed
     }
   end
 end

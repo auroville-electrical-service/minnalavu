@@ -1153,21 +1153,28 @@ defmodule Alavi.Poller do
     {{tag, value, client}, noted(state, anomalies)}
   end
 
-  # Logged raw, and each late reply counted on the day of the unit it came from.
+  # Logged raw, and each late reply and each reply taken without its CRC
+  # counted on the day of the unit it came from.
   defp noted(state, anomalies) do
     state = log_raw(state, &RawLog.note(&1, anomalies, now()))
     day = state.today || today(state)
 
-    late =
-      for %{kind: :skipped, late: late} <- anomalies,
-          {unit, kind} <- late,
+    counted =
+      for anomaly <- anomalies,
+          {unit, count} <- counted(anomaly, day),
           Map.has_key?(state.latency, unit),
-          do: {unit, kind}
+          do: {unit, count}
 
-    Enum.reduce(late, state, fn {unit, kind}, state ->
-      %{state | latency: Map.update!(state.latency, unit, &Latency.late(&1, day, kind))}
+    Enum.reduce(counted, state, fn {unit, count}, state ->
+      %{state | latency: Map.update!(state.latency, unit, count)}
     end)
   end
+
+  defp counted(%{kind: :skipped, late: late}, day),
+    do: Enum.map(late, fn {unit, kind} -> {unit, &Latency.late(&1, day, kind)} end)
+
+  defp counted(%{kind: :trimmed, unit_id: unit}, day), do: [{unit, &Latency.trimmed(&1, day)}]
+  defp counted(_anomaly, _day), do: []
 
   defp log_raw(state, step) do
     {lines, raw_log} = step.(state.raw_log)

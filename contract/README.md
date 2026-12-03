@@ -161,7 +161,9 @@ replies from its unit that came too late for their request, after it had
 timed out or been retried, and were skipped as stale (Modbus TCP only): its
 `data` replies, and its `exceptions` by code in decimal (`{"11": 2}`). An
 entry without `late` comes from a collector that does not count them, which
-is not the same as none.
+is not the same as none. Likewise `crc_trimmed`: the replies from its unit
+taken without the RTU CRC its gateway appended inside the Modbus TCP frame,
+at an endpoint marked `trailing_crc`.
 Percentiles are the store's to compute, never sent. Ingest keys an entry on
 (collector, endpoint, `unit_id`, `date`, `poller_started_at`).
 

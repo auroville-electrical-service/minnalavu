@@ -36,10 +36,13 @@ defmodule Alavi.Poller.RawLog do
     }
 
   # contract: test/alavi/poller/raw_log_test.exs "note/3 and flush/2"
+  @doc "A reply taken trimmed is counted, not logged: its bytes were a usable reply."
   @spec note(t(), [Client.anomaly()], integer()) :: {[String.t()], t()}
   def note(log, anomalies, now) do
     {summary, log} = flush(log, now)
-    {lines, log} = Enum.flat_map_reduce(anomalies, open(log, now), &admit/2)
+
+    raw = Enum.reject(anomalies, &match?(%{kind: :trimmed}, &1))
+    {lines, log} = Enum.flat_map_reduce(raw, open(log, now), &admit/2)
     {summary ++ lines, log}
   end
 

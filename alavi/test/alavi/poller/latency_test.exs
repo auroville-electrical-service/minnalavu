@@ -128,6 +128,24 @@ defmodule Alavi.Poller.LatencyTest do
     end
   end
 
+  describe "trimmed/2" do
+    test "counted apart from answers, on its day, and kept in that day's counts" do
+      latency =
+        answers([10])
+        |> Latency.trimmed(@day)
+        |> Latency.trimmed(@day)
+        |> Latency.trimmed(Date.add(@day, 1))
+
+      assert %{retries: 0, timeouts: 0, trimmed: 2} = Latency.counts(latency, @day)
+      assert Latency.counts(latency, Date.add(@day, 1)).trimmed == 1
+      assert %{answered: 1} = Latency.summary(latency)
+    end
+
+    test "none on a day with nothing trimmed" do
+      assert Latency.counts(answers([10]), @day).trimmed == 0
+    end
+  end
+
   describe "counts/2" do
     test "every bucket's count in order, one above the last bound, with the day's figures" do
       latency =

@@ -1,6 +1,6 @@
 defmodule Alavi.Buffer.Codec do
   @moduledoc false
-  # The on-disk format of a buffer segment, version 7. Pure: binaries in and out.
+  # The on-disk format of a buffer segment, version 8. Pure: binaries in and out.
   #
   #     segment = magic, header frame, record frame*
   #     magic   = "ALAVIBUF", format version (1 byte)
@@ -26,7 +26,7 @@ defmodule Alavi.Buffer.Codec do
     StoredEntry
   }
 
-  @version 7
+  @version 8
   @magic <<"ALAVIBUF", @version>>
 
   @typedoc "`size` is the length of the longest valid prefix."
@@ -121,7 +121,7 @@ defmodule Alavi.Buffer.Codec do
   defp encode_event(%LatencyDay{} = l) do
     {:latency_day, l.endpoint.host, l.endpoint.port, l.unit_id, Date.to_iso8601(l.date),
      iso(l.poller_started_at), l.buckets_version, l.retries, l.timeouts, l.max_ms, l.buckets,
-     {l.late.data, l.late.exceptions}}
+     {l.late.data, l.late.exceptions}, l.crc_trimmed}
   end
 
   defp encode_event(%StoredEntry{} = e) do
@@ -213,7 +213,7 @@ defmodule Alavi.Buffer.Codec do
 
   defp decode_event(
          {:latency_day, host, port, unit_id, date, started, version, retries, timeouts, max_ms,
-          buckets, {late_data, late_exceptions}}
+          buckets, {late_data, late_exceptions}, crc_trimmed}
        ) do
     %LatencyDay{
       endpoint: %{host: host, port: port},
@@ -225,7 +225,8 @@ defmodule Alavi.Buffer.Codec do
       timeouts: timeouts,
       max_ms: max_ms,
       buckets: buckets,
-      late: %{data: late_data, exceptions: late_exceptions}
+      late: %{data: late_data, exceptions: late_exceptions},
+      crc_trimmed: crc_trimmed
     }
   end
 

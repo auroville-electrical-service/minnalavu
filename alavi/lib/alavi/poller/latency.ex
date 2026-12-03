@@ -21,7 +21,8 @@ defmodule Alavi.Poller.Latency do
   gateway's word that the meter did not answer in time. Anything else (0A,
   a closed socket, a reply that could not be parsed) is neither. A reply that
   came too late for its request, skipped as stale, is counted apart
-  (`late/3`): its data, or its exception by code.
+  (`late/3`): its data, or its exception by code. So is a reply taken
+  without the RTU CRC its gateway appended (`trimmed/2`).
   """
 
   alias Alavi.Modbus.Client
@@ -38,7 +39,8 @@ defmodule Alavi.Poller.Latency do
           timeouts: non_neg_integer(),
           max: non_neg_integer() | nil,
           buckets: %{bucket() => pos_integer()},
-          late: late()
+          late: late(),
+          trimmed: non_neg_integer()
         }
 
   @typedoc "Late replies: data replies, and exception replies by code."
@@ -71,7 +73,8 @@ defmodule Alavi.Poller.Latency do
           timeouts: non_neg_integer(),
           max: non_neg_integer() | nil,
           buckets: [non_neg_integer(), ...],
-          late: late()
+          late: late(),
+          trimmed: non_neg_integer()
         }
 
   @spec new() :: t()
@@ -99,7 +102,8 @@ defmodule Alavi.Poller.Latency do
           timeouts: day.timeouts,
           max: day.max,
           buckets: Enum.map(0..@over, &Map.get(day.buckets, &1, 0)),
-          late: day.late
+          late: day.late,
+          trimmed: day.trimmed
         }
     end
   end
@@ -122,6 +126,12 @@ defmodule Alavi.Poller.Latency do
   @doc "A reply that came too late for its request on `date`: data, or an exception with its code."
   @spec late(t(), Date.t(), :data | {:exception, 1..255}) :: t()
   def late(%__MODULE__{} = latency, date, kind), do: on(latency, date, &late_one(&1, kind))
+
+  # contract: test/alavi/poller/latency_test.exs "trimmed/2"
+  @doc "A reply on `date` taken without the RTU CRC its gateway appended."
+  @spec trimmed(t(), Date.t()) :: t()
+  def trimmed(%__MODULE__{} = latency, date),
+    do: on(latency, date, &%{&1 | trimmed: &1.trimmed + 1})
 
   defp late_one(%{late: late} = day, :data), do: %{day | late: %{late | data: late.data + 1}}
 
@@ -163,7 +173,8 @@ defmodule Alavi.Poller.Latency do
       timeouts: 0,
       max: nil,
       buckets: %{},
-      late: %{data: 0, exceptions: %{}}
+      late: %{data: 0, exceptions: %{}},
+      trimmed: 0
     }
 
   defp answered(day, attempt, ms) do
@@ -188,7 +199,8 @@ defmodule Alavi.Poller.Latency do
       late: %{
         data: a.late.data + b.late.data,
         exceptions: Map.merge(a.late.exceptions, b.late.exceptions, fn _code, m, n -> m + n end)
-      }
+      },
+      trimmed: a.trimmed + b.trimmed
     }
   end
 

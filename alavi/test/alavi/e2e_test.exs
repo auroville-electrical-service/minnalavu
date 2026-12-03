@@ -501,7 +501,7 @@ defmodule Alavi.EndToEndTest do
       rows!("""
       SELECT endpoint_host, endpoint_port, unit_id, day::text AS day,
              (poller_started_at AT TIME ZONE 'UTC')::text AS started, buckets_version, retries,
-             timeouts, max_ms, buckets, late_data, late_exceptions
+             timeouts, max_ms, buckets, late_data, late_exceptions, crc_trimmed
       FROM store.latency_days WHERE collector_id = '#{id}'
       """)
     end
@@ -521,7 +521,8 @@ defmodule Alavi.EndToEndTest do
                "max_ms" => max,
                "buckets" => buckets,
                "late_data" => 0,
-               "late_exceptions" => %{}
+               "late_exceptions" => %{},
+               "crc_trimmed" => 0
              }
            ] = days.()
 

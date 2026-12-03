@@ -54,8 +54,9 @@ The directory is not named `minnalavu/`, since that is the repo itself.
   the bucket version, retries, timeouts, the exact `max_ms` (NULL when nothing
   answered) and `buckets`, every bucket's count, and the late replies:
   `late_data` and `late_exceptions` (by code, `{"11": 2}`), both NULL for an
-  entry from a collector that does not count them. The views on it are under
-  *Request latency* below.
+  entry from a collector that does not count them; and `crc_trimmed`, the
+  replies taken without the RTU CRC their gateway appended, NULL likewise.
+  The views on it are under *Request latency* below.
   `stored_entries` (a hypertable on `meter_time`): each quantity of each
   history, snapshot and load-survey entry a collector copied from a meter,
   keyed on `(meter_serial, store, register_key, meter_time)`, the meter's own
@@ -435,7 +436,10 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
     `closed` and nothing at it has been read since; detail: that time, the
     last reading within the lookback, the address.
   - `endpoint_trailing_crc`: an endpoint in service marked `trailing_crc`, a
-    gateway to check at its panel; detail: since when, the address.
+    gateway to check at its panel; detail: since when, the last day since
+    then the collector took a reply without its CRC there and how many, or
+    else, from the first day its units answered with trims counted, that it
+    took none (the mark may then be cleared), and the address.
   - `backlog_near_capacity`: bytes at or above `backlog_near_capacity` of the
     buffer. `backlog_refused`, `backlog_discarded`, `backlog_quarantined`:
     above zero in the latest upload; `refused` counts since the collector

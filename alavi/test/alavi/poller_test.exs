@@ -448,6 +448,37 @@ defmodule Alavi.PollerTest do
     end
   end
 
+  describe "replies taken without their CRC" do
+    test "on an endpoint marked trailing_crc, each reply padded with its RTU CRC is read, " <>
+           "and counted on its unit's day; none on an endpoint not so marked" do
+      {sim, port} = start_sim!(:tcp)
+      Simulator.faults(sim, padded_replies: Map.new(0..200, &{{1, &1}, 1_000}))
+      {_plain_sim, plain} = start_sim!(:tcp)
+
+      endpoints = [
+        endpoint(port, "tcp", [meter(1, "elite_440")], %{"trailing_crc" => true}),
+        endpoint(plain, "tcp", [meter(3, "elite_500")])
+      ]
+
+      pollers = start_pollers!(endpoints, fn -> ~U[2026-11-14 10:00:00Z] end)
+      Process.sleep(1_000)
+
+      :ok = Alavi.Pollers.record_latency(pollers, 1_000)
+      days = receive_latency(2)
+      marked = Enum.find(days, &(&1.endpoint.port == port))
+      unmarked = Enum.find(days, &(&1.endpoint.port == plain))
+      assert marked.crc_trimmed > 0 and marked.crc_trimmed <= Enum.sum(marked.buckets)
+      assert unmarked.crc_trimmed == 0
+    end
+
+    defp receive_latency(0), do: []
+
+    defp receive_latency(n) do
+      assert_receive {:latency, days}, 2_000
+      days ++ receive_latency(n - length(days))
+    end
+  end
+
   describe "Pollers.record_latency/2" do
     test "records every poller's day so far, and passes over one that does not answer" do
       {_sim, port} = start_sim!(:tcp)

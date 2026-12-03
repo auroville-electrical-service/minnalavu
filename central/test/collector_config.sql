@@ -305,10 +305,59 @@ SELECT pg_temp.is(
   (SELECT format('%s %s %s %s', subject, endpoint_id, coalesce(unit_id::text, '-'), detail)
    FROM health.problems WHERE kind = 'endpoint_trailing_crc'),
   format('sqltest_srv_1 sqltest_srv_1 - appends the reply''s RTU CRC inside the Modbus TCP frame, '
-         || 'marked so since %s; the collector takes such replies without it; '
-         || 'at 192.0.2.10:502 via sqltest_srv_a', now() - interval '1 hour'),
+         || 'marked so since %s; the collector takes such replies without it, and has not '
+         || 'counted them since; at 192.0.2.10:502 via sqltest_srv_a', now() - interval '1 hour'),
   'a marked endpoint is an endpoint_trailing_crc problem, keyed on the endpoint alone, '
   || 'since its run of trailing_crc began');
+
+-- Its CRC trims, from latency days at its address since the mark: dated
+-- relative to now(). `day` is the mark's UTC date.
+CREATE FUNCTION pg_temp.trims(day date, unit integer, started text, trimmed bigint,
+                              answered boolean)
+RETURNS void
+LANGUAGE sql AS $$
+  INSERT INTO store.latency_days
+    (collector_id, endpoint_host, endpoint_port, unit_id, day, poller_started_at,
+     buckets_version, retries, timeouts, max_ms, buckets, batch_id, crc_trimmed)
+  SELECT 'sqltest_srv_a', '192.0.2.10', 502, unit, day, started::timestamptz, 1, 0,
+         CASE WHEN answered THEN 0 ELSE 5 END, CASE WHEN answered THEN 61000 END,
+         array_fill(0::bigint, ARRAY[43]) || CASE WHEN answered THEN 1::bigint ELSE 0 END,
+         batch_id, trimmed
+  FROM store.batches WHERE collector_id = 'sqltest_srv_a' LIMIT 1
+$$;
+
+CREATE TEMP TABLE mark AS
+  SELECT ((now() - interval '1 hour') AT TIME ZONE 'UTC')::date AS day;
+
+-- A trim before the mark, a day nothing answered, and an entry that did not
+-- count them: none of them a count since the mark.
+SELECT pg_temp.trims(day - 1, 1, '2020-01-01T00:00:00Z', 50, true) FROM mark;
+SELECT pg_temp.trims(day, 1, '2020-01-01T00:00:00Z', 0, false) FROM mark;
+SELECT pg_temp.trims(day, 1, '2020-01-02T00:00:00Z', NULL, true) FROM mark;
+
+SELECT pg_temp.is(
+  (SELECT detail FROM health.problems WHERE kind = 'endpoint_trailing_crc') ~ 'has not counted',
+  true,
+  'trims before the mark, on a day nothing answered, or not counted, are no count since the mark');
+
+SELECT pg_temp.trims(day, 2, '2020-01-03T00:00:00Z', 0, true) FROM mark;
+
+SELECT pg_temp.is(
+  (SELECT substring(detail FROM 'without it(.*); at ') FROM health.problems
+   WHERE kind = 'endpoint_trailing_crc'),
+  format(', and took none on any day its units answered since %s: its replies may be plain now',
+         (SELECT day FROM mark)),
+  'a marked endpoint whose units answered with nothing trimmed since the mark may no longer '
+  || 'need it');
+
+SELECT pg_temp.trims(day, 3, '2020-01-04T00:00:00Z', 4, true) FROM mark;
+SELECT pg_temp.trims(day, 4, '2020-01-04T00:00:00Z', 7, true) FROM mark;
+
+SELECT pg_temp.is(
+  (SELECT substring(detail FROM 'without it(.*); at ') FROM health.problems
+   WHERE kind = 'endpoint_trailing_crc'),
+  format(', 11 on %s, the last day it took one', (SELECT day FROM mark)),
+  'otherwise the last day the collector took a reply without its CRC there, and how many');
 
 SELECT pg_temp.is(
   pg_temp.sqlstate_as('postgres', format(

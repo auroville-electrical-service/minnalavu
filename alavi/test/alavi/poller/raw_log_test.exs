@@ -19,6 +19,10 @@ defmodule Alavi.Poller.RawLogTest do
                "alavi poller 10.0.0.21:502 unit 7: 3 bytes skipped before the reply (noise, bad CRC): 01 02 03"
     end
 
+    test "a reply taken without its CRC is not logged" do
+      assert {[], _} = RawLog.note(log(), [%{kind: :trimmed, unit_id: 6}], 0)
+    end
+
     test "a rejected reply names its reason" do
       rejected = %{kind: :rejected, unit_id: 2, reason: :malformed_response, bytes: <<4, 3>>}
       assert {[line], _} = RawLog.note(log(), [rejected], 0)

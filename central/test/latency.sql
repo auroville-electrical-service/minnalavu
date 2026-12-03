@@ -334,6 +334,48 @@ SELECT pg_temp.is(
   '1 {"4": 1, "11": 2}; 2 -; 3 {}',
   'and the stored late counts are unchanged');
 
+-- Replies taken without their CRC: kept with their entry; an entry without
+-- the count was counted by a collector that does not count them, NULL.
+CREATE TEMP TABLE trimmed_entries (entries jsonb);
+INSERT INTO trimmed_entries SELECT jsonb_build_array(
+  pg_temp.entry(1, '2026-11-06T00:00:00Z', 0, 0, 12, pg_temp.buckets(8, 3), '2026-11-06')
+    || '{"crc_trimmed": 812}',
+  pg_temp.entry(2, '2026-11-06T00:00:00Z', 0, 0, 12, pg_temp.buckets(8, 3), '2026-11-06'),
+  pg_temp.entry(3, '2026-11-06T00:00:00Z', 0, 0, 12, pg_temp.buckets(8, 3), '2026-11-06')
+    || '{"crc_trimmed": 0}');
+
+SELECT pg_temp.is(
+  pg_temp.ingest_as('collector_sqltest_lat_a',
+    pg_temp.with_latency('d8d8d8d8-d8d8-4d8d-8d8d-d8d8d8d8d8d8', (SELECT entries FROM trimmed_entries)))
+    -> 'latency',
+  '{"received": 3, "inserted": 3, "duplicate": 0, "conflicting": 0}',
+  'latency entries with CRC trims, and one without, are stored');
+
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s', unit_id, coalesce(crc_trimmed::text, '-')), '; '
+                     ORDER BY unit_id)
+   FROM store.latency_days WHERE collector_id = 'sqltest_lat_a' AND day = '2026-11-06'),
+  '1 812; 2 -; 3 0',
+  'CRC trims are kept as sent; none counted is zero, none sent is NULL');
+
+SELECT pg_temp.is(
+  pg_temp.ingest_as('collector_sqltest_lat_a',
+    pg_temp.changed(
+      pg_temp.changed(
+        pg_temp.with_latency('d9d9d9d9-d9d9-4d9d-8d9d-d9d9d9d9d9d9', (SELECT entries FROM trimmed_entries)),
+        '{"path": ["latency", 0, "crc_trimmed"], "value": 813}'),
+      '{"path": ["latency", 2, "crc_trimmed"], "delete": true}'))
+    -> 'latency',
+  '{"received": 3, "inserted": 0, "duplicate": 1, "conflicting": 2}',
+  'an entry that differs from the stored one in its CRC trims, or lacks them, is conflicting');
+
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s', unit_id, coalesce(crc_trimmed::text, '-')), '; '
+                     ORDER BY unit_id)
+   FROM store.latency_days WHERE collector_id = 'sqltest_lat_a' AND day = '2026-11-06'),
+  '1 812; 2 -; 3 0',
+  'and the stored CRC trims are unchanged');
+
 -- Health: per registered endpoint, its days within the lookback, at the
 -- addresses it had while in service. Rows inserted directly, dated relative
 -- to now().

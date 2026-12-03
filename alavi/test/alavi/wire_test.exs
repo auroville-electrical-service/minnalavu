@@ -384,7 +384,8 @@ defmodule Alavi.WireTest do
                "timeouts" => 1,
                "max_ms" => 75_000,
                "buckets" => buckets,
-               "late" => %{"data" => 2, "exceptions" => %{"11" => 1}}
+               "late" => %{"data" => 2, "exceptions" => %{"11" => 1}},
+               "crc_trimmed" => 3
              }
     end
 
@@ -392,6 +393,7 @@ defmodule Alavi.WireTest do
       wire = LatencyDay.to_wire(LatencyDayFixture.timeouts_only())
       assert %{"max_ms" => nil, "timeouts" => 1, "retries" => 0} = wire
       assert wire["late"] == %{"data" => 0, "exceptions" => %{}}
+      assert wire["crc_trimmed"] == 0
       assert wire["buckets"] == List.duplicate(0, 44)
     end
 

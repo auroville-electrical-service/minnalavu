@@ -6,7 +6,10 @@ defmodule Alavi.LatencyDayFixture do
 
   @endpoint %{host: "10.0.0.21", port: 502}
 
-  @doc "Answers at 3, 38, 40, 41 and 75000 ms, and 44 ms on a retry; one timeout; two late data replies and a late 0B."
+  @doc """
+  Answers at 3, 38, 40, 41 and 75000 ms, and 44 ms on a retry; one timeout;
+  two late data replies and a late 0B; three replies taken without their CRC.
+  """
   @spec answered() :: LatencyDay.t()
   def answered do
     [3, 38, 40, 41, 75_000]
@@ -16,6 +19,9 @@ defmodule Alavi.LatencyDayFixture do
     |> Latency.late(~D[2026-11-14], :data)
     |> Latency.late(~D[2026-11-14], :data)
     |> Latency.late(~D[2026-11-14], {:exception, 11})
+    |> Latency.trimmed(~D[2026-11-14])
+    |> Latency.trimmed(~D[2026-11-14])
+    |> Latency.trimmed(~D[2026-11-14])
     |> day(1)
   end
 
