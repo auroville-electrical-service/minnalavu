@@ -1223,7 +1223,7 @@ defmodule Alavi.Poller do
     }
 
   defp client_opts(%Endpoint{framing: :tcp} = e),
-    do: [timeout: e.timeout_ms, max_timeouts: e.max_timeouts]
+    do: [timeout: e.timeout_ms, max_timeouts: e.max_timeouts, trailing_crc: e.trailing_crc]
 
   defp client_opts(%Endpoint{framing: :rtu_over_tcp} = e), do: [timeout: e.timeout_ms]
 

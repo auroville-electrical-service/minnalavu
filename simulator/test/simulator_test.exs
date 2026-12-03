@@ -47,15 +47,15 @@ defmodule SimulatorTest do
       assert <<3, 192, _::binary>> = send_pdu(socket, 5, <<3, 807::16, 96::16>>)
     end
 
-    test "a padded read is answered with two bytes past its data, as many times as set; then plainly" do
+    test "a padded request, write or read, is answered with its reply's RTU CRC past its data, as many times as set; then plainly" do
       {sim, port} = start_sim!()
-      Simulator.faults(sim, padded_reads: [{{1, 803}, 2}])
+      Simulator.faults(sim, padded_replies: [{{1, 801}, 2}])
       {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
 
-      assert <<3, 4, _::32, 0xAB, 0xCD>> = send_pdu(socket, 1, <<3, 803::16, 2::16>>)
-      assert <<3, 2, _::16>> = send_pdu(socket, 2, <<3, 801::16, 1::16>>)
-      assert <<3, 4, _::32, 0xAB, 0xCD>> = send_pdu(socket, 3, <<3, 803::16, 2::16>>)
-      assert <<3, 4, _::32>> = send_pdu(socket, 4, <<3, 803::16, 2::16>>)
+      assert send_pdu(socket, 1, <<6, 801::16, 3::16>>) == <<6, 801::16, 3::16, 0x99, 0x85>>
+      assert send_pdu(socket, 2, <<3, 520::16, 1::16>>) == <<3, 2, 0::16>>
+      assert send_pdu(socket, 3, <<3, 801::16, 1::16>>) == <<3, 2, 3::16, 0xF8, 0x45>>
+      assert send_pdu(socket, 4, <<3, 801::16, 1::16>>) == <<3, 2, 3::16>>
     end
 
     test "a refused selector write is its exception and is not applied; reads there are answered" do

@@ -132,7 +132,7 @@ SELECT admin.change_endpoint(endpoint_id => 'sqlh_m_ep', valid_from => now() - i
   collector_id => 'sqlh_d', host => '10.0.0.3', port => 502, framing => 'tcp',
   polled_by_other_system => false, timeout_ms => 1000, max_timeouts => 3, retries => 2,
   busy_backoff_ms => 500, reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
-  interval_ms => 900000, retry_ms => 1800000, copy => false);
+  interval_ms => 900000, retry_ms => 1800000, copy => false, trailing_crc => false);
 SELECT pg_temp.target('sqlh_m_ep', u, '2 days', NULL) FROM unnest(ARRAY[1, 2]) u;
 SELECT pg_temp.reported('SQLT-0002');
 SELECT admin.register_meter(serial => 'SQLT-0002', valid_from => now() - interval '2 days',
@@ -309,7 +309,7 @@ SELECT admin.change_endpoint(endpoint_id => 'sqlh_r_ep', valid_from => now() - i
   collector_id => 'sqlh_d', host => '10.0.0.4', port => 502, framing => 'tcp',
   polled_by_other_system => false, timeout_ms => 1000, max_timeouts => 3, retries => 2,
   busy_backoff_ms => 500, reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
-  interval_ms => 900000, retry_ms => 1800000, copy => false);
+  interval_ms => 900000, retry_ms => 1800000, copy => false, trailing_crc => false);
 SELECT admin.change_target('sqlh_r_ep', 1, now() - interval '1 hour', 'elite_440', NULL, NULL);
 INSERT INTO store.readings
 SELECT 'SQLT-0003', 'active_energy_import', now() - ago, 1.0, 'elite_440',
@@ -764,7 +764,7 @@ SELECT admin.change_endpoint(endpoint_id => 'sqlc_late', valid_from => now() - i
   collector_id => 'sqlh_e', host => 'sqlc_late', port => 502, framing => 'tcp',
   polled_by_other_system => false, timeout_ms => 1000, max_timeouts => 3, retries => 2,
   busy_backoff_ms => 500, reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
-  interval_ms => 900000, retry_ms => 1800000, copy => true);
+  interval_ms => 900000, retry_ms => 1800000, copy => true, trailing_crc => false);
 SELECT pg_temp.copy_endpoint('sqlc_off', 'sqlh_e', '10 days', false, false);
 SELECT pg_temp.copy_endpoint('sqlc_other', 'sqlh_e', '10 days', true, true);
 SELECT pg_temp.copy_endpoint('sqlc_quiet', 'sqlh_f', '10 days', true, false);

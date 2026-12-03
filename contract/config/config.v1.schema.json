@@ -108,11 +108,15 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": { "type": "integer", "minimum": 1, "maximum": 247 }
+        },
+        "trailing_crc": {
+          "description": "The gateway may append the reply's RTU CRC, its low byte or both bytes, inside a Modbus TCP frame: a reply that does not parse is taken without its last one or two bytes when they are exactly that CRC and what is left parses. Framing tcp only; left out when the gateway does not.",
+          "const": true
         }
       },
       "if": { "properties": { "framing": { "const": "tcp" } } },
       "then": { "required": ["max_timeouts"] },
-      "else": { "not": { "required": ["max_timeouts"] } },
+      "else": { "not": { "anyOf": [{ "required": ["max_timeouts"] }, { "required": ["trailing_crc"] }] } },
       "anyOf": [{ "properties": { "meters": { "minItems": 1 } } }, { "required": ["probe"] }]
     },
     "meter": {

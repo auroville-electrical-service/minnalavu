@@ -1,5 +1,6 @@
 defmodule Alavi.Modbus.ClientTest do
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
   alias Alavi.Modbus.{Client, CRC, Selector}
   alias Alavi.{Profile, Reader}
@@ -258,6 +259,67 @@ defmodule Alavi.Modbus.ClientTest do
                Client.take_anomalies(client)
     end
 
+    # Replies two gateways sent on 2026-12-03, each with its RTU CRC past its data.
+    test "tcp, trailing_crc: a reply with its CRC's low byte or both bytes past its data is taken without them" do
+      port =
+        replies([
+          tcp_reply(6, <<3, 4, 0x7A, 0x80, 0x49, 0x34, 0xA2>>),
+          tcp_reply(10, <<3, 2, 0x00, 0x1E, 0x9D>>),
+          tcp_reply(7, <<3, 4, 0x7A, 0x80, 0x49, 0x34, 0xB2, 0x84>>)
+        ])
+
+      {:ok, client} = crc_client(port, true)
+      assert {:ok, [0x7A80, 0x4934], client} = Client.read(client, 6, :holding, 803, 2)
+      assert {:ok, [0x001E], client} = Client.read(client, 10, :holding, 801, 1)
+      assert {:ok, [0x7A80, 0x4934], client} = Client.read(client, 7, :holding, 803, 2)
+      assert {[], _} = Client.take_anomalies(client)
+    end
+
+    property "tcp, trailing_crc: a read's reply with its CRC's low byte or both bytes past it reads as without them" do
+      check all(
+              unit_id <- integer(1..247),
+              words <- list_of(integer(0..0xFFFF), min_length: 1, max_length: 8),
+              n <- member_of([1, 2]),
+              max_runs: 50
+            ) do
+        data = for w <- words, into: <<>>, do: <<w::16>>
+        pdu = <<3, byte_size(data), data::binary>>
+        crc = binary_part(<<CRC.checksum(<<unit_id, pdu::binary>>)::little-16>>, 0, n)
+        port = reply_once(tcp_reply(unit_id, pdu <> crc))
+        {:ok, client} = crc_client(port, true)
+        assert {:ok, ^words, _client} = Client.read(client, unit_id, :holding, 0, length(words))
+      end
+    end
+
+    test "tcp, trailing_crc: bytes past the data that are not the reply's CRC are still rejected" do
+      padded = <<3, 4, 0x7A, 0x80, 0x49, 0x34, 0xA3>>
+      port = replies([tcp_reply(6, padded), tcp_reply(5, <<3, 4, 0x7A, 0x80, 0x49, 0x34, 0xA2>>)])
+      {:ok, client} = crc_client(port, true)
+
+      assert {:error, :malformed_response, client} = Client.read(client, 6, :holding, 803, 2)
+      # A CRC over another unit's ID is not this reply's.
+      assert {:error, :malformed_response, client} = Client.read(client, 5, :holding, 803, 2)
+
+      assert {[%{reason: :malformed_response, bytes: ^padded}, _], _} =
+               Client.take_anomalies(client)
+    end
+
+    test "tcp: without trailing_crc, a reply padded with its CRC is rejected" do
+      port = reply_once(tcp_reply(6, <<3, 4, 0x7A, 0x80, 0x49, 0x34, 0xA2>>))
+      {:ok, client} = crc_client(port, false)
+      assert {:error, :malformed_response, _client} = Client.read(client, 6, :holding, 803, 2)
+    end
+
+    test "rtu_over_tcp: trailing_crc is not taken up" do
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listen)
+
+      {:ok, client} =
+        Client.connect("127.0.0.1", port, :rtu_over_tcp, timeout: @timeout, trailing_crc: true)
+
+      refute client.trailing_crc
+    end
+
     test "rtu_over_tcp: a reply that does not parse closes the connection" do
       port = replies([fn _request -> CRC.append(<<1, 3, 5, 0, 1, 0, 2, 0>>) end])
 
@@ -294,6 +356,24 @@ defmodule Alavi.Modbus.ClientTest do
         assert {:ok, client} = Client.write_selector(client, 3, w500)
         assert {:ok, [9], _client} = Client.read(client, 3, :holding, 1500, 1)
       end
+    end
+
+    test "tcp, trailing_crc: an echo with its CRC past it is the write's echo" do
+      # As a gateway sent it on 2026-12-03.
+      port = reply_once(tcp_reply(8, <<6, 0x03, 0x21, 0x00, 0x08, 0xD8, 0xDB>>))
+      {:ok, client} = crc_client(port, true)
+      {:ok, day} = Selector.request("elite_440", :load_survey_day, 8, 35)
+      assert {:ok, %Client{socket: socket}} = Client.write_selector(client, 8, day)
+      assert socket != nil
+    end
+
+    test "tcp: without trailing_crc, an echo with its CRC past it is a mismatch and closes" do
+      port = reply_once(tcp_reply(8, <<6, 0x03, 0x21, 0x00, 0x08, 0xD8, 0xDB>>))
+      {:ok, client} = crc_client(port, false)
+      {:ok, day} = Selector.request("elite_440", :load_survey_day, 8, 35)
+
+      assert {:error, :echo_mismatch, %Client{socket: nil}} =
+               Client.write_selector(client, 8, day)
     end
 
     test "a 500 load-survey selector write returns no sooner than 100 ms after its echo" do
@@ -342,6 +422,21 @@ defmodule Alavi.Modbus.ClientTest do
       assert {:error, :timeout, %Client{socket: nil}} = Client.write_selector(client, 1, write)
     end
   end
+
+  # A Modbus TCP reply carrying `pdu` from `unit_id`, under the request's transaction id.
+  defp tcp_reply(unit_id, pdu) do
+    fn <<tid::16, _::binary>> ->
+      <<tid::16, 0::16, byte_size(pdu) + 1::16, unit_id, pdu::binary>>
+    end
+  end
+
+  defp crc_client(port, trailing_crc),
+    do:
+      Client.connect("127.0.0.1", port, :tcp,
+        timeout: @timeout,
+        max_timeouts: 1,
+        trailing_crc: trailing_crc
+      )
 
   # An endpoint that answers one request with `reply.(request)`.
   defp reply_once(reply), do: replies([reply])

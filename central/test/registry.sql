@@ -119,7 +119,7 @@ SELECT admin.change_endpoint(
   endpoint_id => 'sqltest_ep_2', valid_from => '2026-05-01Z', collector_id => 'sqltest_reg_b',
   host => '10.1.0.5', port => 502, framing => 'rtu_over_tcp', polled_by_other_system => false,
   timeout_ms => 1000, max_timeouts => NULL, retries => 2, busy_backoff_ms => 500,
-  reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000, interval_ms => 900000, retry_ms => 1800000, copy => false);
+  reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000, interval_ms => 900000, retry_ms => 1800000, copy => false, trailing_crc => false);
 
 SELECT pg_temp.is(
   (SELECT string_agg(format('%s %s %s:%s %s', valid_from::date, collector_id, host, port, framing),
@@ -135,7 +135,7 @@ SELECT admin.change_endpoint(
   host => '10.0.0.29', port => 502, framing => 'tcp', polled_by_other_system => false,
   timeout_ms => 1000, max_timeouts => 3, retries => 2, busy_backoff_ms => 500,
   reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000, interval_ms => 900000, retry_ms => 1800000,
-  copy => true);
+  copy => true, trailing_crc => false);
 SELECT admin.retire_endpoint(endpoint_id => 'sqltest_ep_copy', valid_from => '2026-04-01Z');
 
 SELECT pg_temp.is(
@@ -162,7 +162,7 @@ SELECT pg_temp.is(pg_temp.sqlstate_as('postgres', $q$SELECT admin.change_endpoin
     host => '10.0.0.29', port => 502, framing => 'tcp', polled_by_other_system => false,
     timeout_ms => 1000, max_timeouts => 3, retries => 2, busy_backoff_ms => 500,
     reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
-    interval_ms => 900000, retry_ms => 1800000, copy => NULL)$q$),
+    interval_ms => 900000, retry_ms => 1800000, copy => NULL, trailing_crc => false)$q$),
   '23502',
   'a change with copy NULL is refused');
 
@@ -267,14 +267,14 @@ FROM unnest(ARRAY[
        host => '10.1.0.5', port => 502, framing => 'rtu_over_tcp', polled_by_other_system => false,
        timeout_ms => 1000, max_timeouts => 3, retries => 2, busy_backoff_ms => 500,
        reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000, interval_ms => 900000,
-       retry_ms => 1800000, copy => false)$q$,
+       retry_ms => 1800000, copy => false, trailing_crc => false)$q$,
   -- an interval that does not divide a day has no slots from midnight
   $q$SELECT admin.change_endpoint(
        endpoint_id => 'sqltest_ep_2', valid_from => '2026-07-01Z', collector_id => 'sqltest_reg_b',
        host => '10.1.0.5', port => 502, framing => 'rtu_over_tcp', polled_by_other_system => false,
        timeout_ms => 1000, max_timeouts => NULL, retries => 2, busy_backoff_ms => 500,
        reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000, interval_ms => 420000,
-       retry_ms => 1800000, copy => false)$q$,
+       retry_ms => 1800000, copy => false, trailing_crc => false)$q$,
   $q$SELECT admin.change_target(endpoint_id => 'sqltest_ep_1', unit_id => 9,
        valid_from => '2026-07-01Z', profile => 'elite_440', interval_ms => 7, retry_ms => NULL)$q$,
   $q$SELECT admin.change_target(endpoint_id => 'sqltest_ep_1', unit_id => 9,
@@ -310,7 +310,7 @@ FROM unnest(ARRAY[
        host => '10.0.0.29', port => 502, framing => 'tcp', polled_by_other_system => false,
        timeout_ms => 1000, max_timeouts => 3, retries => 2, busy_backoff_ms => 500,
        reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
-       interval_ms => 900000, copy => false)$q$,
+       interval_ms => 900000, copy => false, trailing_crc => false)$q$,
   $q$SELECT admin.register_endpoint(
        endpoint_id => 'sqltest_ep_noretry', valid_from => '2026-05-01Z', collector_id => 'sqltest_reg_a',
        host => '10.0.0.30', port => 502, framing => 'tcp', polled_by_other_system => false,
@@ -328,7 +328,7 @@ SELECT pg_temp.is(pg_temp.sqlstate_as('postgres', $q$SELECT admin.change_endpoin
     host => '10.0.0.29', port => 502, framing => 'tcp', polled_by_other_system => false,
     timeout_ms => 1000, max_timeouts => 3, retries => 2, busy_backoff_ms => 500,
     reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
-    interval_ms => 900000, retry_ms => NULL, copy => false)$q$),
+    interval_ms => 900000, retry_ms => NULL, copy => false, trailing_crc => false)$q$),
   '23502',
   'an endpoint''s change with retry_ms NULL is refused');
 

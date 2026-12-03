@@ -243,7 +243,10 @@ holds from, which may be in the past:
   left out, and `change_endpoint` requires it, so a change cannot switch
   copying off unseen. `retry_ms`, how soon a meter that gave no reading in a
   round is read again, has no default in any of the four that set an
-  interval: register and change, endpoint and target.
+  interval: register and change, endpoint and target. `trailing_crc` marks
+  a gateway that appends the reply's RTU CRC inside a Modbus TCP frame
+  (framing `tcp` only), so the collector takes such a reply without it;
+  optional in register, off when left out, and required in change.
 - `admin.set_copy_window(collector_id, valid_from, start_time, end_time)`:
   the window of the collector's local wall clock that copies run in, in
   whole minutes, from `valid_from`; an end before the start crosses
@@ -431,6 +434,8 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
     last missed read within the lookback was `unreachable` with detail
     `closed` and nothing at it has been read since; detail: that time, the
     last reading within the lookback, the address.
+  - `endpoint_trailing_crc`: an endpoint in service marked `trailing_crc`, a
+    gateway to check at its panel; detail: since when, the address.
   - `backlog_near_capacity`: bytes at or above `backlog_near_capacity` of the
     buffer. `backlog_refused`, `backlog_discarded`, `backlog_quarantined`:
     above zero in the latest upload; `refused` counts since the collector

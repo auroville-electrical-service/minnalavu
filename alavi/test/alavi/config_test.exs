@@ -51,6 +51,12 @@ defmodule Alavi.ConfigTest do
       assert {tcp.copy, rtu.copy} == {false, true}
     end
 
+    test "trailing_crc is false when left out, and true only as true on framing tcp" do
+      json = put_in(valid(), ["endpoints", Access.at(0), "trailing_crc"], true)
+      assert {:ok, %Config{endpoints: [tcp, rtu]}} = Config.parse(json, profiles())
+      assert {tcp.trailing_crc, rtu.trailing_crc} == {true, false}
+    end
+
     # {name, path into the valid document, new value or :delete, expected error fragment}.
     @broken [
       {"schema version 2", ["schema_version"], 2, "schema_version 2"},
@@ -64,6 +70,10 @@ defmodule Alavi.ConfigTest do
        "max_timeouts must be"},
       {"rtu with max_timeouts", ["endpoints", 1, "max_timeouts"], 3,
        "endpoints[1]: max_timeouts applies only to framing tcp"},
+      {"trailing_crc false (left out instead)", ["endpoints", 0, "trailing_crc"], false,
+       "endpoints[0]: trailing_crc must be true, or left out"},
+      {"rtu with trailing_crc", ["endpoints", 1, "trailing_crc"], true,
+       "endpoints[1]: trailing_crc applies only to framing tcp"},
       {"no copy window", ["copy_window"], :delete,
        "copy_window must be an object with start and end"},
       {"a copy window time without its leading zero", ["copy_window", "start"], "2:00",

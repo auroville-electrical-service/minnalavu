@@ -2,7 +2,7 @@ defmodule Alavi.Config.Endpoint do
   @moduledoc """
   One IP endpoint in front of an RS-485 chain, and how to poll it; the fields
   are described in `contract/config/config.v1.schema.json`. `max_timeouts` is
-  nil for RTU over TCP. `probe` is the units with no profile, and
+  nil for RTU over TCP, and `trailing_crc` false. `probe` is the units with no profile, and
   `probe_profiles` every loaded profile with an identity section, by name,
   whose identity reads a probe makes; none when nothing is probed.
   """
@@ -23,6 +23,7 @@ defmodule Alavi.Config.Endpoint do
     :busy_backoff_ms,
     :reconnect_backoff_ms,
     :copy,
+    :trailing_crc,
     :meters,
     :probe,
     :probe_profiles
@@ -40,6 +41,7 @@ defmodule Alavi.Config.Endpoint do
           busy_backoff_ms: non_neg_integer(),
           reconnect_backoff_ms: %{min: pos_integer(), max: pos_integer()},
           copy: boolean(),
+          trailing_crc: boolean(),
           meters: [Meter.t()],
           probe: [1..247],
           probe_profiles: [Profile.t()]
@@ -71,6 +73,7 @@ defmodule Alavi.Config.Endpoint do
          {:ok, port} <- Fields.integer(entry, "port", @port),
          {:ok, framing} <- Fields.lookup(entry, "framing", @framings),
          {:ok, max_timeouts} <- max_timeouts(entry, framing),
+         {:ok, trailing_crc} <- trailing_crc(entry, framing),
          {:ok, other} <- Fields.boolean(entry, "polled_by_other_system"),
          {:ok, timeout} <- Fields.integer(entry, "timeout_ms", @timeout),
          {:ok, retries} <- Fields.integer(entry, "retries", @retries),
@@ -94,6 +97,7 @@ defmodule Alavi.Config.Endpoint do
          busy_backoff_ms: busy,
          reconnect_backoff_ms: backoff,
          copy: copy,
+         trailing_crc: trailing_crc,
          meters: meters,
          probe: probe,
          probe_profiles: probe_profiles(probe, profiles)
@@ -145,6 +149,13 @@ defmodule Alavi.Config.Endpoint do
     do: {:error, "max_timeouts applies only to framing tcp; RTU over TCP closes on every timeout"}
 
   defp max_timeouts(_entry, :rtu_over_tcp), do: {:ok, nil}
+
+  defp trailing_crc(%{"trailing_crc" => true}, :tcp), do: {:ok, true}
+  defp trailing_crc(entry, _framing) when not is_map_key(entry, "trailing_crc"), do: {:ok, false}
+  defp trailing_crc(_entry, :tcp), do: {:error, "trailing_crc must be true, or left out"}
+
+  defp trailing_crc(_entry, :rtu_over_tcp),
+    do: {:error, "trailing_crc applies only to framing tcp; an RTU frame carries its own CRC"}
 
   defp backoff(entry) do
     with {:ok, %{} = b} <- Map.fetch(entry, "reconnect_backoff_ms"),

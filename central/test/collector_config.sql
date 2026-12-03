@@ -267,4 +267,54 @@ SELECT pg_temp.is(
   (SELECT count(*) FROM health.problems WHERE kind = 'config_refused'), 0::bigint,
   'nor is it raised when the latest upload reports no config at all');
 
+-- trailing_crc
+
+-- An endpoint of a config changed from valid_from, with trailing_crc.
+CREATE FUNCTION pg_temp.change(id text, e jsonb, valid_from timestamptz, trailing_crc boolean)
+RETURNS bigint
+LANGUAGE sql AS $$
+  SELECT admin.change_endpoint(
+    endpoint_id => id, valid_from => valid_from, collector_id => 'sqltest_srv_a',
+    host => e ->> 'host', port => (e ->> 'port')::integer,
+    framing => (e ->> 'framing')::registry.framing,
+    polled_by_other_system => (e ->> 'polled_by_other_system')::boolean,
+    timeout_ms => (e ->> 'timeout_ms')::integer, max_timeouts => (e ->> 'max_timeouts')::integer,
+    retries => (e ->> 'retries')::integer, busy_backoff_ms => (e ->> 'busy_backoff_ms')::integer,
+    reconnect_backoff_min_ms => (e #>> '{reconnect_backoff_ms,min}')::integer,
+    reconnect_backoff_max_ms => (e #>> '{reconnect_backoff_ms,max}')::integer,
+    interval_ms => (e ->> 'interval_ms')::integer, retry_ms => (e ->> 'retry_ms')::integer,
+    copy => (e ->> 'copy')::boolean, trailing_crc => trailing_crc)
+$$;
+
+SELECT pg_temp.is(
+  (SELECT count(*) FROM health.problems WHERE kind = 'endpoint_trailing_crc'), 0::bigint,
+  'no endpoint_trailing_crc until an endpoint is marked trailing_crc');
+
+SELECT pg_temp.change('sqltest_srv_1', :'basic'::jsonb #> '{endpoints,0}',
+  now() - interval '1 hour', true);
+SELECT pg_temp.change('sqltest_srv_1', :'basic'::jsonb #> '{endpoints,0}',
+  now() - interval '30 minutes', true);
+
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s', e ->> 'host', coalesce(e -> 'trailing_crc', 'null')), ', ')
+   FROM jsonb_array_elements(pg_temp.config_as('collector_sqltest_srv_a') -> 'endpoints') e),
+  '192.0.2.10 true, gateway-b.example.invalid null',
+  'an endpoint marked trailing_crc is served with it, and one not marked without it');
+
+SELECT pg_temp.is(
+  (SELECT format('%s %s %s %s', subject, endpoint_id, coalesce(unit_id::text, '-'), detail)
+   FROM health.problems WHERE kind = 'endpoint_trailing_crc'),
+  format('sqltest_srv_1 sqltest_srv_1 - appends the reply''s RTU CRC inside the Modbus TCP frame, '
+         || 'marked so since %s; the collector takes such replies without it; '
+         || 'at 192.0.2.10:502 via sqltest_srv_a', now() - interval '1 hour'),
+  'a marked endpoint is an endpoint_trailing_crc problem, keyed on the endpoint alone, '
+  || 'since its run of trailing_crc began');
+
+SELECT pg_temp.is(
+  pg_temp.sqlstate_as('postgres', format(
+    'SELECT pg_temp.change(%L, %L, now(), true)', 'sqltest_srv_2',
+    :'basic'::jsonb #> '{endpoints,1}')),
+  '23514',
+  'an RTU over TCP endpoint cannot be marked trailing_crc');
+
 ROLLBACK;

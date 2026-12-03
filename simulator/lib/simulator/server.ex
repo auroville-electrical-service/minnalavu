@@ -61,7 +61,7 @@ defmodule Simulator.Server do
 
     case Protocol.respond(state.meters, state.faults, unit_id, pdu, state.missing_units, host_ms) do
       {:write, reply, meter} ->
-        {:reply, {{:reply, reply}, state.faults}, change(state, unit_id, fn _ -> meter end)}
+        padded({:reply, reply}, unit_id, pdu, change(state, unit_id, fn _ -> meter end))
 
       response ->
         padded(response, unit_id, pdu, state)
@@ -114,14 +114,14 @@ defmodule Simulator.Server do
   # message behind (`inet:stop_timer/1` flushes it with `after 0`).
   def handle_info({:timeout, _timer, :inet}, state), do: {:noreply, state}
 
-  # A read's reply with two bytes past its data, while its fault counts any left.
-  defp padded({:reply, <<fc, _::binary>> = reply}, unit_id, <<fc, address::16, _::binary>>, state)
-       when fc in [3, 4] do
-    case state.faults.padded_reads do
+  # A reply with its RTU CRC past its data, while its fault counts any left.
+  defp padded({:reply, <<fc, _::binary>> = reply}, unit_id, <<fc, address::16, _::binary>>, state) do
+    case state.faults.padded_replies do
       %{{^unit_id, ^address} => n} when n > 0 ->
-        reads = Map.put(state.faults.padded_reads, {unit_id, address}, n - 1)
-        faults = %{state.faults | padded_reads: reads}
-        {:reply, {{:reply, reply <> <<0xAB, 0xCD>>}, faults}, %{state | faults: faults}}
+        replies = Map.put(state.faults.padded_replies, {unit_id, address}, n - 1)
+        faults = %{state.faults | padded_replies: replies}
+        crc = Protocol.crc(<<unit_id, reply::binary>>)
+        {:reply, {{:reply, reply <> <<crc::little-16>>}, faults}, %{state | faults: faults}}
 
       _ ->
         {:reply, {{:reply, reply}, state.faults}, state}

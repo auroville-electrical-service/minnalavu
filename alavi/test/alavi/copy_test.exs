@@ -503,7 +503,7 @@ defmodule Alavi.CopyTest do
       {_agent, clock} = clock!()
       {sim, endpoint} = start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
       # The first read of a load-survey day's values, padded once.
-      Simulator.faults(sim, padded_reads: [{{1, 807}, 1}])
+      Simulator.faults(sim, padded_replies: [{{1, 807}, 1}])
 
       capture_log(fn ->
         {:done, events} = night!()
@@ -521,7 +521,7 @@ defmodule Alavi.CopyTest do
          ctx do
       {_agent, clock} = clock!()
       {sim, endpoint} = start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
-      Simulator.faults(sim, padded_reads: [{{1, 807}, 1_000}])
+      Simulator.faults(sim, padded_replies: [{{1, 807}, 1_000}])
 
       capture_log(fn ->
         {:done, events} = night!()
@@ -535,6 +535,28 @@ defmodule Alavi.CopyTest do
       assert Store.owed(ctx.tmp_dir, endpoint) == :none
       assert {:ok, progress} = copied(ctx, "SIM-1")
       refute Map.has_key?(progress, :load_survey)
+    end
+
+    test "on an endpoint marked trailing_crc, every load-survey reply padded with its RTU CRC, " <>
+           "selector echoes and reads, is taken without it and the store is copied",
+         ctx do
+      {_agent, clock} = clock!()
+
+      {sim, endpoint} =
+        start!(ctx, [meter_440()], [meter(1, "elite_440")], clock,
+          endpoint: %{"trailing_crc" => true}
+        )
+
+      Simulator.faults(sim,
+        padded_replies: [{{1, 800}, 1_000}, {{1, 801}, 1_000}, {{1, 807}, 1_000}]
+      )
+
+      {:done, events} = night!()
+      assert keys(stored(events, :load_survey)) == Enum.sort(@survey_445)
+      refute_received {:"$gen_cast", {:copy, ^endpoint, {:error, _, _}}}
+      refute_received {:"$gen_cast", {:selectors, ^endpoint, {:owed, _, _}}}
+      assert Store.owed(ctx.tmp_dir, endpoint) == :none
+      assert {:ok, %{load_survey: _}} = copied(ctx, "SIM-1")
     end
 
     test "a selector write the meter refuses skips that store, its session closed; the rest is copied",

@@ -6,7 +6,7 @@ defmodule Alavi.Modbus.Client do
   and refuse the next one.
   """
 
-  alias Alavi.Modbus.{Framing, PDU, Selector}
+  alias Alavi.Modbus.{CRC, Framing, PDU, Selector}
 
   @enforce_keys [:socket, :framing, :timeout, :max_timeouts]
   defstruct [
@@ -14,6 +14,7 @@ defmodule Alavi.Modbus.Client do
     :framing,
     :timeout,
     :max_timeouts,
+    trailing_crc: false,
     transaction_id: 0,
     timeouts: 0,
     buffer: <<>>,
@@ -23,13 +24,15 @@ defmodule Alavi.Modbus.Client do
 
   @typedoc """
   `timeouts` counts timeouts in a row; `anomalies` are those not yet taken,
-  newest first; `answered`, whether the connection has sent a byte.
+  newest first; `answered`, whether the connection has sent a byte;
+  `trailing_crc`, whether a TCP reply may carry its RTU CRC past its PDU.
   """
   @type t :: %__MODULE__{
           socket: :gen_tcp.socket() | nil,
           framing: Framing.t(),
           timeout: pos_integer(),
           max_timeouts: pos_integer(),
+          trailing_crc: boolean(),
           transaction_id: Framing.transaction_id(),
           timeouts: non_neg_integer(),
           buffer: binary(),
@@ -55,8 +58,14 @@ defmodule Alavi.Modbus.Client do
           }
           | %{kind: :rejected, unit_id: 1..247, reason: error() | :echo_mismatch, bytes: binary()}
 
-  @typedoc "`timeout` is in ms, for the connect and for each request."
-  @type option :: {:timeout, pos_integer()} | {:max_timeouts, pos_integer()}
+  @typedoc """
+  `timeout` is in ms, for the connect and for each request. `trailing_crc`
+  (framing tcp, false when left out): a reply that does not parse is taken
+  without its last one or two bytes when they are exactly the RTU CRC of its
+  unit and what is left, and what is left parses.
+  """
+  @type option ::
+          {:timeout, pos_integer()} | {:max_timeouts, pos_integer()} | {:trailing_crc, boolean()}
 
   @type error ::
           {:exception, PDU.exception_code()}
@@ -91,7 +100,8 @@ defmodule Alavi.Modbus.Client do
            socket: socket,
            framing: framing,
            timeout: timeout,
-           max_timeouts: max_timeouts
+           max_timeouts: max_timeouts,
+           trailing_crc: framing == :tcp and Keyword.get(opts, :trailing_crc, false)
          }}
 
       # Windows retries a refused connect (about 2 s to a loopback port) before
@@ -174,7 +184,7 @@ defmodule Alavi.Modbus.Client do
   end
 
   defp parse({:ok, pdu, client}, unit_id, table, count) do
-    case PDU.parse_response(table, count, pdu) do
+    case parsed(client, unit_id, pdu, &PDU.parse_response(table, count, &1)) do
       {:ok, words} -> {:ok, words, %{client | timeouts: 0}}
       {:error, {:exception, _} = reason} -> fail(client, reason)
       {:error, reason} -> client |> rejected(unit_id, reason, pdu) |> malformed(reason)
@@ -196,8 +206,43 @@ defmodule Alavi.Modbus.Client do
 
   defp malformed(client, reason), do: fail(client, reason)
 
+  # A reply that parses as it came is never trimmed; one that does not is
+  # judged on its own bytes, so the error and the logged bytes are the
+  # reply's, not the trimmed one's.
+  defp parsed(client, unit_id, pdu, parse) do
+    case parse.(pdu) do
+      {:error, reason} when is_atom(reason) ->
+        trimmed(without_crc(client, unit_id, pdu), parse, reason)
+
+      result ->
+        result
+    end
+  end
+
+  defp trimmed(nil, _parse, reason), do: {:error, reason}
+
+  defp trimmed(body, parse, reason) do
+    case parse.(body) do
+      {:error, other} when is_atom(other) -> {:error, reason}
+      result -> result
+    end
+  end
+
+  defp without_crc(%{trailing_crc: true}, unit_id, pdu),
+    do: Enum.find_value([2, 1], &crc_tail(unit_id, pdu, &1))
+
+  defp without_crc(_client, _unit_id, _pdu), do: nil
+
+  defp crc_tail(unit_id, pdu, n) when byte_size(pdu) > n do
+    body = binary_part(pdu, 0, byte_size(pdu) - n)
+    crc = <<CRC.checksum(<<unit_id, body::binary>>)::little-16>>
+    if binary_part(crc, 0, n) == binary_part(pdu, byte_size(body), n), do: body
+  end
+
+  defp crc_tail(_unit_id, _pdu, _n), do: nil
+
   defp echoed({:ok, pdu, client}, unit_id, request) do
-    case Selector.parse_reply(request, pdu) do
+    case parsed(client, unit_id, pdu, &Selector.parse_reply(request, &1)) do
       :ok ->
         Process.sleep(Selector.settle_ms(request))
         {:ok, %{client | timeouts: 0}}

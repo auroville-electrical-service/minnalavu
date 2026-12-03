@@ -186,7 +186,9 @@ defmodule Simulator.Protocol do
   defp table(3), do: :holding
   defp table(4), do: :input
 
-  defp crc(data) do
+  @doc "CRC-16/MODBUS of `data`, sent low byte first."
+  @spec crc(binary()) :: 0..0xFFFF
+  def crc(data) do
     for <<byte <- data>>, reduce: 0xFFFF do
       acc -> Enum.reduce(1..8, bxor(acc, byte), fn _, c -> crc_shift(c) end)
     end
