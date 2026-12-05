@@ -316,10 +316,10 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
   Counted on an address and time index, so a run costs the lookback's
   readings, never a scan of all of them. Request latency is in
   `health.endpoint_latency`.
-- `health.silent_endpoints`, `health.erroring_endpoints`,
-  `health.closing_endpoints`, `health.unreachable_endpoints`: the endpoints
-  `health.problems` judges silent, erroring (and not silent), closing
-  connections, and unreachable (below), one definition for every reader.
+- `health.endpoint_reach`: per endpoint silent or erroring, whether it is
+  silent, erroring (and not silent), closing connections, and unreachable
+  (below), with what each is judged by: one definition, which
+  `health.problems` and `health.copy_meters` read.
 - `health.endpoint_latency`: per registered endpoint, as registered now, a
   row per UTC day overlapping the lookback and bucket version, from
   `store.latency_endpoint_days` at each address it had while in service that
@@ -391,7 +391,7 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
   `health.copy_stores`, the days missed in `health.missed_snapshots`, and its
   polling interval; polled slowly when its copies fail and it is polled less
   often than `copy_failing_interval`; and `endpoint_unreachable`, its
-  endpoint in `health.unreachable_endpoints`, where the endpoint is what to fix.
+  endpoint unreachable in `health.endpoint_reach`, where the endpoint is what to fix.
 - `health.problems`: one row per problem, `(kind, subject)` naming it and
   `detail` describing it now. Beside them, the key columns `collector_id`,
   `endpoint_id`, `host`, `port`, `unit_id` and `serial` say what the problem
@@ -440,7 +440,7 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
     last missed read within the lookback was `unreachable` with detail
     `closed` and nothing at it has been read since; detail: that time, the
     last reading within the lookback, the address, the copies failing behind it.
-  - An endpoint is *unreachable* (`health.unreachable_endpoints`) when it is
+  - An endpoint is *unreachable* (`health.endpoint_reach`) when it is
     silent, closes connections, or has at least `endpoint_unreachable_share` of
     its reads within the lookback missed as `unreachable`. Nothing at it but
     the endpoint is then listed for its silence or copies: its detail ends

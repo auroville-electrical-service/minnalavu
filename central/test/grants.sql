@@ -278,12 +278,12 @@ CREATE TEMP VIEW monitor_roles AS
 SELECT pg_temp.is(
   (SELECT string_agg(c.relname::text, ', ' ORDER BY c.relname)
    FROM pg_class c WHERE c.relnamespace = 'health'::regnamespace AND c.relkind = 'v'),
-  'closing_endpoints, collector_clocks, collectors, copy_meters, copy_stores, copy_targets, '
-  || 'endpoint_latency, endpoint_timeouts, endpoints, energy_drops, erroring_endpoints, '
-  || 'meter_clock_offsets, meter_clock_read_conflicts, meter_clock_reads, meter_clock_steps, '
-  || 'meter_clocks, meter_firmware, meter_rounds, meters, misplaced_serials, missed_snapshots, '
-  || 'place_serials, probed_targets, problem_kinds, problems, silent_endpoints, stored_entries, '
-  || 'stored_entry_conflicts, target_identities, targets, thresholds, unreachable_endpoints, '
+  'collector_clocks, collectors, copy_meters, copy_stores, copy_targets, endpoint_latency, '
+  || 'endpoint_reach, endpoint_timeouts, endpoints, energy_drops, meter_clock_offsets, '
+  || 'meter_clock_read_conflicts, meter_clock_reads, meter_clock_steps, meter_clocks, '
+  || 'meter_firmware, meter_rounds, meters, misplaced_serials, missed_snapshots, place_serials, '
+  || 'probed_targets, problem_kinds, problems, stored_entries, stored_entry_conflicts, '
+  || 'target_identities, targets, thresholds, '
   || 'unregistered_serial_places, unregistered_serials',
   'health holds exactly these health views');
 
