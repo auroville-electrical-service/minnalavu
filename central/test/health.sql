@@ -964,6 +964,9 @@ SELECT pg_temp.is(
   (SELECT split_part(detail, 'via sqlh_e', 2) FROM health.problems
    WHERE kind = 'endpoint_errors' AND subject = 'sqlc_on'),
   '', 'an endpoint the collector reaches says nothing of the copies behind it');
+SELECT pg_temp.is(
+  (SELECT count(*) FROM health.copy_meters WHERE endpoint_id = 'sqlc_on' AND endpoint_unreachable),
+  0::bigint, 'a copied meter at an endpoint the collector reaches is not marked unreachable');
 
 SELECT pg_temp.unreachable(2, 7);
 SELECT pg_temp.is(
@@ -978,6 +981,12 @@ SELECT pg_temp.is(
   '; copies failing at 4 of its meters, snapshot days missed: 2',
   'an unreachable endpoint''s problem says how many of its meters have copies failing, and '
   || 'their snapshot days missed');
+SELECT pg_temp.is(
+  (SELECT string_agg(serial, ', ' ORDER BY serial) FROM health.copy_meters
+   WHERE failing AND endpoint_unreachable),
+  'SQLC-0001, SQLC-0002, SQLC-0004, SQLC-5001',
+  'a copied meter says when its endpoint is unreachable, so its failing copies can be told '
+  || 'from those of a meter the collector reaches');
 ROLLBACK TO SAVEPOINT unreachable;
 
 SELECT pg_temp.is(pg_temp.unkeyed_scans('SELECT * FROM health.copy_meters'), NULL,
