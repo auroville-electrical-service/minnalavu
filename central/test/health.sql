@@ -25,7 +25,8 @@ SELECT admin.set_health_thresholds(collector_silent_after => '1 hour',
   history_behind_after => '62 days', snapshot_behind_after_elite_500 => '14 days',
   load_survey_behind_after_elite_440 => '7 days', load_survey_behind_after_elite_500 => '30 days',
   meter_clock_step_after => '5 minutes', meter_clock_far_after => '15 minutes',
-  copy_failing_interval => '30 minutes');
+  copy_failing_interval => '30 minutes',
+  endpoint_unreachable_share => 0.5);
 
 SELECT admin.create_collector(c) FROM unnest(ARRAY['sqlh_a', 'sqlh_b', 'sqlh_c', 'sqlh_d']) c;
 
@@ -797,6 +798,14 @@ FROM (VALUES ('sqlc_on', 1, 'SQLC-0001', 'elite_440', '10 days'::interval,
              ('sqlc_quiet', 1, 'SQLC-0401', 'elite_440', '10 days', '2026-06-15 12:00'))
        v (e, u, s, p, a, m);
 
+-- sqlc_on answers its polls: each of its meters was read 10 minutes ago.
+INSERT INTO store.readings
+SELECT s, 'active_energy_import', now() - interval '10 minutes', 1.0, p, 'sqlc_on', 502, u,
+       'sqlh_e', (SELECT batch FROM b WHERE collector = 'sqlh_e'), 'P', 2
+FROM (VALUES (1, 'SQLC-0001', 'elite_440'), (2, 'SQLC-0002', 'elite_440'),
+             (3, 'SQLC-0003', 'elite_440'), (4, 'SQLC-0004', 'elite_440'),
+             (5, 'SQLC-0005', 'elite_440'), (7, 'SQLC-5001', 'elite_500')) v (u, s, p);
+
 SELECT pg_temp.copied(s, p, st::store.stored_store, t)
 FROM (VALUES ('SQLC-0001', 'elite_440', 'snapshot', '2026-06-13 00:00'::timestamp),
              ('SQLC-0001', 'elite_440', 'snapshot', '2026-06-11 00:00'),
@@ -930,6 +939,47 @@ SELECT pg_temp.is(pg_temp.keys('copy_failing_polled_slowly', 'SQLC-5001'),
   'sqlh_e/sqlc_on/sqlc_on:502/7/SQLC-5001', 'a meter polled slowly names itself and its target');
 ROLLBACK TO SAVEPOINT polling;
 
+-- sqlc_on's units first to last missed a read as unreachable 5 minutes ago,
+-- after the one reading each of its six meters gave.
+CREATE FUNCTION pg_temp.unreachable(first integer, last integer) RETURNS void
+LANGUAGE sql AS $$
+  INSERT INTO store.missed_reads
+  SELECT NULL, 'active_energy_import', now() - interval '5 minutes', 'unreachable', NULL, NULL, 3,
+         NULL, 'elite_440', 'sqlc_on', 502, unit, 'sqlh_e',
+         (SELECT batch FROM b WHERE collector = 'sqlh_e'), 2
+  FROM generate_series(first, last) unit
+$$;
+
+SAVEPOINT unreachable;
+SELECT pg_temp.unreachable(1, 1);
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s', kind, subject), ', ' ORDER BY kind, subject)
+   FROM health.problems WHERE host = 'sqlc_on' AND kind <> 'meter_clock_far'),
+  'copy_behind SQLC-0002 load_survey, copy_behind SQLC-5001 history, '
+  || 'copy_behind SQLC-5001 load_survey, endpoint_errors sqlc_on, snapshot_missed SQLC-0001, '
+  || 'snapshot_missed SQLC-0004, target_never_read sqlc_on unit 6',
+  'an endpoint erroring with fewer than endpoint_unreachable_share of its reads unreachable '
+  || 'keeps its targets'' and meters'' problems beside its own');
+SELECT pg_temp.is(
+  (SELECT split_part(detail, 'via sqlh_e', 2) FROM health.problems
+   WHERE kind = 'endpoint_errors' AND subject = 'sqlc_on'),
+  '', 'an endpoint the collector reaches says nothing of the copies behind it');
+
+SELECT pg_temp.unreachable(2, 7);
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s', kind, subject), ', ' ORDER BY kind, subject)
+   FROM health.problems WHERE host = 'sqlc_on' AND kind <> 'meter_clock_far'),
+  'endpoint_errors sqlc_on',
+  'an endpoint with at least endpoint_unreachable_share of its reads unreachable is the one '
+  || 'problem there: its targets'' silence and its meters'' copies are not listed');
+SELECT pg_temp.is(
+  (SELECT split_part(detail, 'via sqlh_e', 2) FROM health.problems
+   WHERE kind = 'endpoint_errors' AND subject = 'sqlc_on'),
+  '; copies failing at 4 of its meters, snapshot days missed: 2',
+  'an unreachable endpoint''s problem says how many of its meters have copies failing, and '
+  || 'their snapshot days missed');
+ROLLBACK TO SAVEPOINT unreachable;
+
 SELECT pg_temp.is(pg_temp.unkeyed_scans('SELECT * FROM health.copy_meters'), NULL,
   'health.copy_meters finds clock reads, uploads and entries by index');
 
@@ -1039,7 +1089,8 @@ SELECT admin.set_health_thresholds(collector_silent_after => '1 hour',
   history_behind_after => '120 days', snapshot_behind_after_elite_500 => '14 days',
   load_survey_behind_after_elite_440 => '7 days', load_survey_behind_after_elite_500 => '50 days',
   meter_clock_step_after => '5 minutes', meter_clock_far_after => '15 minutes',
-  copy_failing_interval => '30 minutes');
+  copy_failing_interval => '30 minutes',
+  endpoint_unreachable_share => 0.5);
 SELECT pg_temp.is(
   (SELECT string_agg(format('%s %s', serial, meter_day), ', ' ORDER BY serial, meter_day)
    FROM health.missed_snapshots WHERE serial IN ('SQLC-0001', 'SQLC-0004')),
@@ -1059,7 +1110,8 @@ SELECT admin.set_health_thresholds(collector_silent_after => '3 hours',
   history_behind_after => '62 days', snapshot_behind_after_elite_500 => '14 days',
   load_survey_behind_after_elite_440 => '7 days', load_survey_behind_after_elite_500 => '30 days',
   meter_clock_step_after => '5 minutes', meter_clock_far_after => '15 minutes',
-  copy_failing_interval => '30 minutes');
+  copy_failing_interval => '30 minutes',
+  endpoint_unreachable_share => 0.5);
 
 SELECT pg_temp.is(
   (SELECT string_agg(format('%s %s', kind, subject), '; ' ORDER BY kind, subject)

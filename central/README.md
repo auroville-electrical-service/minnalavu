@@ -406,15 +406,15 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
   - `endpoint_silent`: every expected unit of the endpoint silent, as
     `target_silent` counts it; not listed when its collector is silent;
     detail: the units, the last reading at any, the last missed read, the
-    address.
+    address, and the copies failing behind it.
   - `target_silent`: no reading at the unit for `meter_silent_intervals` ×
     its interval, counted from when it came into service if later, whatever
-    missed reads there were; not listed when its collector or its endpoint is
-    silent; subject `<endpoint> unit <n>`; detail: the last missed read, the
+    missed reads there were; not listed when its collector is silent or its
+    endpoint unreachable; subject `<endpoint> unit <n>`; detail: the last missed read, the
     address, the profile and the meter placed.
   - `meter_silent`: no reading for `meter_silent_intervals` × its interval,
     counted from when it came into service if later; not listed when its
-    collector or its target is silent.
+    collector or its target is silent, or its endpoint unreachable.
   - `endpoint_never_read`, `target_never_read`, `meter_never_read`: each in
     place of the `*_silent` above when its subject has had no reading since
     it last came into service. A probed target (no profile) is never
@@ -425,16 +425,22 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
   - `target_identified`, `target_unsupported`, `target_unidentified`: a
     probed target's latest probe read a product code a profile accepts; a
     product code none accepts; or an answer with no product code. Not
-    listed when its collector or endpoint is silent; detail: per profile
+    listed when its collector is silent or its endpoint unreachable; detail: per profile
     tried, the product code and serial read, or the reads as they came.
   - `endpoint_errors`: erroring in `health.endpoints`, and not silent;
     detail: the failed and due reads, the rate, the missed reads by reason,
-    the address.
+    the address, and when it is unreachable, the copies failing behind it.
   - `endpoint_closes_connections`: in place of the endpoint's
     `endpoint_silent`, `endpoint_never_read` or `endpoint_errors` when its
     last missed read within the lookback was `unreachable` with detail
     `closed` and nothing at it has been read since; detail: that time, the
-    last reading within the lookback, the address.
+    last reading within the lookback, the address, the copies failing behind it.
+  - An endpoint is *unreachable* when it is silent, closes connections, or
+    has at least `endpoint_unreachable_share` of its reads within the lookback
+    missed as `unreachable`. Nothing at it but the endpoint is then listed for
+    its silence or copies: its detail ends with how many of its meters have
+    copies failing, and their snapshot days missed. Clock, firmware, serial
+    and energy kinds are listed as ever.
   - `endpoint_trailing_crc`: an endpoint in service marked `trailing_crc`, a
     gateway to check at its panel; detail: since when, the last day since
     then the collector took a reply without its CRC there and how many, or
@@ -464,13 +470,15 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
     `copy_behind`: a store behind in `health.copy_stores`; subject
     `<serial> <store>`; detail: its newest entry copied and the threshold.
     Both are measured at the collector's last upload, so a collector gone
-    quiet shows as `collector_silent`, not as copies missed.
+    quiet shows as `collector_silent`, not as copies missed. Neither
+    is listed when its endpoint is unreachable.
   - `meter_clock_step`: a serial in `health.meter_clock_steps`; detail: each
     step, the reads either side, the address. `meter_clock_far`: far in
     `health.meter_clocks`; detail: its offset, its distance from the median
     and of how many meters.
   - `copy_failing_polled_slowly`: polled slowly in `health.copy_meters`;
-    detail: what fails, its interval, the threshold.
+    detail: what fails, its interval, the threshold; not listed when its
+    endpoint is unreachable.
 
   A kind added to the view needs a row in `health.problem_kinds`, and a test
   of its key columns through `pg_temp.keys` (`test/lib/problems.sql`), which
@@ -496,7 +504,8 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
         history_behind_after => '62 days', snapshot_behind_after_elite_500 => '14 days',
         load_survey_behind_after_elite_440 => '7 days', load_survey_behind_after_elite_500 => '30 days',
         meter_clock_step_after => '5 minutes', meter_clock_far_after => '15 minutes',
-        copy_failing_interval => '30 minutes');
+        copy_failing_interval => '30 minutes',
+        endpoint_unreachable_share => 0.5);
 
   `endpoint_error_rate`'s first value, 0.05, is a guess until the pilot's
   figures say what a healthy chain misses.
@@ -508,7 +517,8 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
   held (a 440 34 days of load survey, a 500 52 snapshots and 332 days; six
   histories each). And of `meter_clock_step_after` (5 minutes, far above
   a meter's drift between reads), `meter_clock_far_after` (15 minutes) and
-  `copy_failing_interval` (30 minutes, the 440's load-survey interval).
+  `copy_failing_interval` (30 minutes, the 440's load-survey interval), and
+  `endpoint_unreachable_share` (0.5: most of an endpoint's reads).
 
 The role `monitor` may select from these views and those in
 `meter_stores` (below), and nothing else: no raw

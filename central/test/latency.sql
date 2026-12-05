@@ -385,7 +385,8 @@ SELECT admin.set_health_thresholds(collector_silent_after => '1 hour',
   history_behind_after => '62 days', snapshot_behind_after_elite_500 => '14 days',
   load_survey_behind_after_elite_440 => '7 days', load_survey_behind_after_elite_500 => '30 days',
   meter_clock_step_after => '5 minutes', meter_clock_far_after => '15 minutes',
-  copy_failing_interval => '30 minutes');
+  copy_failing_interval => '30 minutes',
+  endpoint_unreachable_share => 0.5);
 
 CREATE FUNCTION pg_temp.endpoint(id text, host text, valid_from timestamptz, interval_ms integer)
 RETURNS bigint
