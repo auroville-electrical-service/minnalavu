@@ -275,19 +275,23 @@ defmodule Alavi.Modbus.Client do
     end
   end
 
-  defp trimmed(client, _unit_id, nil, _parse, reason), do: {{:error, reason}, client}
-
-  defp trimmed(client, unit_id, body, parse, reason) do
-    case parse.(body) do
-      {:error, other} when is_atom(other) -> {{:error, reason}, client}
+  # Both trims can match one reply: when its CRC's high byte is 0, its last
+  # data byte and the CRC's low byte read as the CRC of the rest. Only the
+  # right one parses.
+  defp trimmed(client, unit_id, bodies, parse, reason) do
+    case Enum.find_value(bodies, &taken(parse.(&1))) do
+      nil -> {{:error, reason}, client}
       result -> {result, note(client, %{kind: :trimmed, unit_id: unit_id})}
     end
   end
 
-  defp without_crc(%{trailing_crc: true}, unit_id, pdu),
-    do: Enum.find_value([2, 1], &crc_tail(unit_id, pdu, &1))
+  defp taken({:error, reason}) when is_atom(reason), do: nil
+  defp taken(result), do: result
 
-  defp without_crc(_client, _unit_id, _pdu), do: nil
+  defp without_crc(%{trailing_crc: true}, unit_id, pdu),
+    do: for(n <- [2, 1], body = crc_tail(unit_id, pdu, n), body != nil, do: body)
+
+  defp without_crc(_client, _unit_id, _pdu), do: []
 
   defp crc_tail(unit_id, pdu, n) when byte_size(pdu) > n do
     body = binary_part(pdu, 0, byte_size(pdu) - n)

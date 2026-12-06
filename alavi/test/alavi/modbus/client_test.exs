@@ -349,6 +349,16 @@ defmodule Alavi.Modbus.ClientTest do
       end
     end
 
+    test "tcp, trailing_crc: a low CRC byte past a reply whose CRC's high byte is 0 reads, though a two-byte trim matches too" do
+      # CRC 0x0019; the last data byte (0x56) and 0x19 are also the CRC of the rest.
+      words = [0x2BBD, 0x48FE, 0xB3F5, 0x3821, 0x3E40, 0x529C, 0xD356]
+      data = for w <- words, into: <<>>, do: <<w::16>>
+      port = reply_once(tcp_reply(193, <<3, 14, data::binary, 0x19>>))
+      {:ok, client} = crc_client(port, true)
+      assert {:ok, ^words, client} = Client.read(client, 193, :holding, 0, 7)
+      assert {[%{kind: :trimmed, unit_id: 193}], _} = Client.take_anomalies(client)
+    end
+
     test "tcp, trailing_crc: bytes past the data that are not the reply's CRC are still rejected" do
       padded = <<3, 4, 0x7A, 0x80, 0x49, 0x34, 0xA3>>
       port = replies([tcp_reply(6, padded), tcp_reply(5, <<3, 4, 0x7A, 0x80, 0x49, 0x34, 0xA2>>)])
