@@ -2,8 +2,8 @@
 
 On-site meter collector. Polls Secure Elite meters over read-only Modbus
 (TCP or RTU over TCP; the writes are an allowlisted selector register,
-`Alavi.Modbus.Selector`, and the meter clock, `Alavi.Modbus.ClockWrite`, which
-nothing sends yet), keeps every reading in a disk buffer, and sends the
+`Alavi.Modbus.Selector`, and the meter clock, `Alavi.Modbus.ClockWrite`, so
+far sent only by hand: *Clock trial*, below), keeps every reading in a disk buffer, and sends the
 buffered batches over HTTPS to the central server, deleting each only once the
 server has stored it. A plain OTP app: runs on Windows, Linux, macOS, and later
 on Nerves hardware.
@@ -212,6 +212,20 @@ invalid), goes to the server in the batch's `clock_checks` with its four
 times as measured; offsets are the store's to compute. An empty
 `clock.ntp_servers` turns the checks off. The status page shows the last
 check and the offset it implies, for display only.
+
+## Clock trial
+
+`mix alavi.clock_write` (`Alavi.ClockTrial`) writes one meter's clock once,
+by hand, to see what a write does to it; the collector itself sends none.
+It copies the meter in full, checks the time against NTP, reads the meter
+clock, writes it (an adjust of at most 120 s, or a forced set), reads it
+again, and copies the meter in full again. Nothing is written unless the
+first copy finished and an NTP server answered. The copies, both clock
+reads and the NTP check go to a buffer in `--out`, to be drained into a
+store like any collector's, where an entry the write changed shows as a
+conflict; the write itself and each step's outcome go to
+`--out/trial.json`. Switches: `mix help alavi.clock_write`. Never point it
+at an endpoint the existing monitoring server polls.
 
 ## Status
 

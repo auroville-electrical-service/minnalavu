@@ -204,6 +204,21 @@ defmodule Alavi.Clock.CheckTest do
     end
   end
 
+  describe "ask/3" do
+    test "asks in order until one answers, returns every query, and records nothing" do
+      port = FakeNtp.start!(fn _ -> :drop end, {127, 0, 0, 12})
+      ^port = FakeNtp.start!(answer(), {127, 0, 0, 13}, port)
+      opts = %{clock: fn -> @start end, port: port, timeout_ms: 100}
+
+      assert [
+               %ClockCheck{trigger: :start, server: "127.0.0.12", outcome: :timeout},
+               %ClockCheck{server: "127.0.0.13", t1: @start, outcome: {:answered, _}}
+             ] = Check.ask(["127.0.0.12", "127.0.0.13"], :start, opts)
+
+      refute_received {:recorded, _}
+    end
+  end
+
   describe "options/1" do
     test "a release asks port 123, waits 5 s, watches every 60 s, a step beyond 2 s" do
       opts = Check.options(["pool.ntp.org"])

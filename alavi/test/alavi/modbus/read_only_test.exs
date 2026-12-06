@@ -5,8 +5,8 @@ defmodule Alavi.Modbus.ReadOnlyTest do
   `Alavi.Modbus.Selector` and `Alavi.Modbus.ClockWrite` (their own tests pin
   what each can build), only `Alavi.Selectors.Session` builds a selector
   write or has one sent (its tests pin that it saves what to put back
-  first), nothing yet builds a clock write or has one sent, and only the
-  client touches a socket a meter could be on (the clock check's UDP socket
+  first), only `Alavi.ClockTrial` builds a clock write or has one sent,
+  and only the client touches a socket a meter could be on (the clock check's UDP socket
   sends only SNTP).
   """
   use ExUnit.Case, async: true
@@ -33,6 +33,8 @@ defmodule Alavi.Modbus.ReadOnlyTest do
   # The one module allowed to ask for one, and to have it sent.
   @session "alavi/selectors/session.ex"
   @client "alavi/modbus/client.ex"
+  # The one module allowed to ask for a clock write, and to have it sent.
+  @trial "alavi/clock_trial.ex"
   # Modbus write function codes: coil, register, coils, registers, mask, read/write.
   @write_codes [5, 6, 15, 16, 22, 23]
 
@@ -83,7 +85,7 @@ defmodule Alavi.Modbus.ReadOnlyTest do
       assert Enum.sort(files) == [@clock_write, @selector]
     end
 
-    test "nothing asks for a clock write, or has one sent" do
+    test "only the clock trial asks for a clock write, or has one sent" do
       callers =
         for file <- lib_files(),
             relative(file) not in [@client, @clock_write],
@@ -91,7 +93,7 @@ defmodule Alavi.Modbus.ReadOnlyTest do
             uniq: true,
             do: {relative(file), call}
 
-      assert callers == []
+      assert Enum.sort(callers) == [{@trial, :adjust}, {@trial, :set}, {@trial, :write_clock}]
     end
 
     test "only the selector session asks for a selector write, or has one sent" do

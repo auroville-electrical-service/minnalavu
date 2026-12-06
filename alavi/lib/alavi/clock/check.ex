@@ -70,6 +70,19 @@ defmodule Alavi.Clock.Check do
     ]
   end
 
+  # contract: test/alavi/clock/check_test.exs "ask/3"
+  @doc """
+  One check outside the process, as the process makes one: `servers` asked
+  in order, one query each, stopping at the first that answers. Every query
+  sent, in order; nothing is recorded.
+  """
+  @spec ask([String.t(), ...], ClockCheck.trigger(), %{
+          clock: (-> DateTime.t()),
+          port: :inet.port_number(),
+          timeout_ms: pos_integer()
+        }) :: [ClockCheck.t(), ...]
+  def ask([_ | _] = servers, trigger, opts), do: ask(servers, trigger, opts, [])
+
   @impl true
   def init(opts) do
     state =
