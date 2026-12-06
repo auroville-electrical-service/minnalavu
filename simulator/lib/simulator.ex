@@ -7,8 +7,8 @@ defmodule Simulator do
       {:ok, sim} = Simulator.start_link(framing: :tcp, meters: [Simulator.Meter.new(1, profile)])
       port = Simulator.port(sim)
 
-  Read requests (function codes 03/04) are answered, and selector writes as
-  `Simulator.Meter` describes, with stored entries behind them
+  Read requests (function codes 03/04) are answered, and selector and clock
+  writes as `Simulator.Meter` describes, with stored entries behind them
   (`Simulator.Stores`); any other function gets exception 01, illegal
   function.
   """

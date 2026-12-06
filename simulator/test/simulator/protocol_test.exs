@@ -122,27 +122,33 @@ defmodule Simulator.ProtocolTest do
       assert {:ok, [4]} = Meter.read(meter, :holding, 900, 1, @at)
     end
 
-    test "a write the meter refuses is its exception, and a multi-register 16 is 03",
+    test "a write the meter refuses is its exception; a two-register 16 off the clock is 02, and three registers 03",
          %{meters: meters} do
-      assert {:reply, <<0x90, 2>>} =
+      for {pdu, code} <- [
+            {<<16, 5001::16, 1::16, 2, 0::16>>, 2},
+            {<<16, 900::16, 2::16, 4, 0::32>>, 2},
+            {<<16, 173::16, 3::16, 6, 0::48>>, 3}
+          ] do
+        assert {:reply, <<0x90, ^code>>} =
+                 Protocol.respond(meters, %Faults{}, 1, pdu, :silent, @at)
+      end
+    end
+
+    test "a clock write is echoed as address and count, with the meter it moved", %{
+      meters: meters
+    } do
+      # 2026-11-14 10:01:00 is 847,965,660 s after 2000 (0x328A_EDDC), high word first.
+      assert {:write, <<16, 173::16, 2::16>>, meter} =
                Protocol.respond(
                  meters,
                  %Faults{},
                  1,
-                 <<16, 5001::16, 1::16, 2, 0::16>>,
+                 <<16, 173::16, 2::16, 4, 0x328A::16, 0xEDDC::16>>,
                  :silent,
                  @at
                )
 
-      assert {:reply, <<0x90, 3>>} =
-               Protocol.respond(
-                 meters,
-                 %Faults{},
-                 1,
-                 <<16, 900::16, 2::16, 4, 0::32>>,
-                 :silent,
-                 @at
-               )
+      assert Meter.time(meter, @at) == ~N[2026-11-14 10:01:00]
     end
 
     test "busy endpoint is exception 06", %{meters: meters} do

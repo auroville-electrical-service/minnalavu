@@ -193,6 +193,50 @@ defmodule Simulator.MeterTest do
     end
   end
 
+  describe "write_clock/4" do
+    # 2026-11-14 10:00:00 is 1,226,656,800 s after 1988 (0x491D_4C20) and
+    # 847,965,600 s after 2000 (0x328A_EDA0); a day earlier, 847,879,200 (0x3289_9C20).
+    test "an adjust at the clock register moves the clock up to 120 s either way" do
+      meter = Meter.new(1, Profile.load!("elite_440")) |> Meter.anchor(@at) |> Meter.clock(-60, 0)
+      assert Meter.time(meter, @at) == ~N[2026-11-14 09:59:00]
+
+      assert {:ok, adjusted} = Meter.write_clock(meter, 173, [0x4C20, 0x491D], @at)
+      assert Meter.time(adjusted, @at) == ~N[2026-11-14 10:00:00]
+      assert {:ok, [0x4C20, 0x491D]} = Meter.read(adjusted, :holding, 173, 2, @at)
+    end
+
+    test "an adjust beyond 120 s is exception 03, and the clock does not move" do
+      meter =
+        Meter.new(3, Profile.load!("elite_500")) |> Meter.anchor(@at) |> Meter.clock(-121, 0)
+
+      assert {:exception, 3} = Meter.write_clock(meter, 173, [0x328A, 0xEDA0], @at)
+    end
+
+    test "a set at MtrTimeSet moves the clock any distance, and that register reads its time" do
+      meter =
+        Meter.new(3, Profile.load!("elite_500")) |> Meter.anchor(@at) |> Meter.clock(-86_400, 0)
+
+      assert {:ok, [0x3289, 0x9C20]} = Meter.read(meter, :holding, 1871, 2, @at)
+
+      assert {:ok, set} = Meter.write_clock(meter, 1871, [0x328A, 0xEDA0], @at)
+      assert Meter.time(set, @at) == ~N[2026-11-14 10:00:00]
+      assert {:ok, [0x328A, 0xEDA0]} = Meter.read(set, :holding, 1871, 2, @at)
+      assert {:ok, [0x328A, 0xEDA0]} = Meter.read(set, :holding, 173, 2, @at)
+
+      meter440 =
+        Meter.new(1, Profile.load!("elite_440")) |> Meter.anchor(@at) |> Meter.clock(3600, 0)
+
+      assert {:ok, set440} = Meter.write_clock(meter440, 73, [0x4C20, 0x491D], @at)
+      assert Meter.time(set440, @at) == ~N[2026-11-14 10:00:00]
+    end
+
+    test "any other address is exception 02" do
+      meter = Meter.new(1, Profile.load!("elite_440")) |> Meter.anchor(@at)
+      assert {:exception, 2} = Meter.write_clock(meter, 1871, [0x4C20, 0x491D], @at)
+      assert {:exception, 2} = Meter.write_clock(meter, 520, [0x4C20, 0x491D], @at)
+    end
+  end
+
   describe "time/2" do
     test "the meter's clock runs from the host's by its offset, and drifts from its anchor" do
       meter = Meter.new(1, Profile.load!("elite_440")) |> Meter.anchor(@at)

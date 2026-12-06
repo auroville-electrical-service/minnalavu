@@ -65,7 +65,7 @@ defmodule Simulator.Protocol do
   The response PDU for a request at host time `host_ms`, or `:silent` when
   nothing would answer, or `:drop` when the connection is to close.
   `{:reply_as, unit, pdu}` is framed under `unit` instead of the unit asked for.
-  `{:write, pdu, meter}` answers a selector write that `meter` now holds.
+  `{:write, pdu, meter}` answers a selector or clock write that `meter` now holds.
   """
   @spec respond([Meter.t()], Faults.t(), 0..255, binary(), missing_units(), integer()) ::
           {:reply, binary()}
@@ -173,6 +173,14 @@ defmodule Simulator.Protocol do
 
   defp answer(meter, <<16, address::16, 1::16, 2, value::16>>, host_ms),
     do: written(Meter.write(meter, 16, address, value, host_ms), 16, <<16, address::16, 1::16>>)
+
+  defp answer(meter, <<16, address::16, 2::16, 4, first::16, second::16>>, host_ms),
+    do:
+      written(
+        Meter.write_clock(meter, address, [first, second], host_ms),
+        16,
+        <<16, address::16, 2::16>>
+      )
 
   defp answer(_meter, <<16, _::binary>>, _host_ms), do: {:reply, exception(16, @illegal_value)}
 

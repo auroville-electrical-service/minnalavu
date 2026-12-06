@@ -34,6 +34,14 @@ defmodule Simulator.Meter do
   `clock` is the meter's own clock: the host's (UTC, read as the meter's
   local time) plus `offset_s`, gaining `drift_ppm` millionths from the host
   time the meter was anchored at, which `Simulator` does when it starts.
+
+  A clock write is function code 16 of the two registers of the profile's
+  `meter_clock` encoding, on either model. At the clock register itself it
+  is an adjust, refused with exception 03 beyond 120 s from the meter's time
+  (a limit ConfigView states; the exception code is assumed). At
+  `MtrTimeSet` it is a forced set of any size; that register reads back the
+  meter's time. Either moves the clock, and the stores follow it: what a real
+  meter does to the entries it already holds is not modelled.
   """
 
   import Bitwise, only: [&&&: 2]
@@ -103,6 +111,10 @@ defmodule Simulator.Meter do
       floors: %{}
     }
   }
+
+  # `MtrTimeSet` PDU addresses, source IDs elite_440-a and elite_500-a.
+  @clock_sets %{"elite_440" => 73, "elite_500" => 1871}
+  @max_adjust_s 120
 
   # Identity blocks one request reads whole, by PDU address, seen on one meter
   # each (2026-11-14).
@@ -199,6 +211,34 @@ defmodule Simulator.Meter do
     end
   end
 
+  # contract: test/simulator/meter_test.exs "write_clock/4"
+  @doc """
+  Write the two words of a clock register at host time `host_ms`: an adjust
+  at the clock register, a forced set at `MtrTimeSet`. Anything else is the
+  exception code a meter answers.
+  """
+  @spec write_clock(t(), 0..0xFFFF, [0..0xFFFF], integer()) :: {:ok, t()} | {:exception, 2 | 3}
+  def write_clock(%__MODULE__{profile: %Profile{meter_clock: nil}}, _address, _words, _host_ms),
+    do: {:exception, 2}
+
+  def write_clock(%__MODULE__{profile: profile} = meter, address, [_, _] = words, host_ms) do
+    %{address: clock, word_order: order, epoch: epoch} = profile.meter_clock
+    [high, low] = if order == :low_first, do: Enum.reverse(words), else: words
+
+    step =
+      NaiveDateTime.diff(NaiveDateTime.add(epoch, high * 0x10000 + low), time(meter, host_ms))
+
+    cond do
+      address == clock and abs(step) <= @max_adjust_s -> {:ok, stepped(meter, step)}
+      address == clock -> {:exception, 3}
+      address == Map.get(@clock_sets, profile.name) -> {:ok, stepped(meter, step)}
+      true -> {:exception, 2}
+    end
+  end
+
+  defp stepped(%__MODULE__{clock: clock} = meter, step),
+    do: %{meter | clock: %{clock | offset_s: clock.offset_s + step}}
+
   defp selector(meter, model, address, value, host_ms) do
     case Enum.find(model.addresses, fn {_, a} -> a == address end) do
       nil ->
@@ -288,6 +328,7 @@ defmodule Simulator.Meter do
     |> Map.merge(identity_bank(meter, table))
     |> Map.merge(firmware_bank(meter, table))
     |> Map.merge(selector_bank(meter, table))
+    |> Map.merge(clock_set_bank(meter, table, host_ms))
     |> Map.drop(absent(meter, table))
   end
 
@@ -317,6 +358,18 @@ defmodule Simulator.Meter do
   end
 
   defp stores_bank(_meter, _table, _host_ms), do: %{}
+
+  defp clock_set_bank(%__MODULE__{profile: %Profile{meter_clock: nil}}, _table, _host_ms), do: %{}
+
+  defp clock_set_bank(%__MODULE__{profile: profile} = meter, :holding, host_ms)
+       when is_map_key(@clock_sets, profile.name) do
+    %{word_order: order, epoch: epoch} = profile.meter_clock
+    seconds = NaiveDateTime.diff(time(meter, host_ms), epoch)
+    words = Encode.words(%{type: :u32, word_order: order, decimals: 0}, Decimal.new(seconds))
+    words |> Enum.with_index(@clock_sets[profile.name]) |> Map.new(fn {w, a} -> {a, w} end)
+  end
+
+  defp clock_set_bank(_meter, _table, _host_ms), do: %{}
 
   defp selector_bank(%__MODULE__{selectors: selectors}, :holding), do: selectors
   defp selector_bank(_meter, :input), do: %{}
