@@ -339,7 +339,7 @@ defmodule Alavi.Copy.Copier do
           scanned(run, visit, %{scope | found: found, slots: [], ended: :older}, state)
       end
     else
-      {:error, why, state} -> broke(run, visit, scope, state, io, why)
+      {:error, why, state} -> broke(run, visit, scope, state, io, why, slot: slot)
     end
   end
 
@@ -410,7 +410,7 @@ defmodule Alavi.Copy.Copier do
 
       kept(run, visit, %{scope | due: rest}, stamp, entries, state)
     else
-      {:error, why, state} -> broke(run, visit, scope, state, io, why)
+      {:error, why, state} -> broke(run, visit, scope, state, io, why, slot: slot, entry: stamp)
     end
   end
 
@@ -454,7 +454,8 @@ defmodule Alavi.Copy.Copier do
       progress = if last and day.not_ended == 0, do: stamp
       kept(run, visit, %{scope | due: rest}, progress, entries, state)
     else
-      {:error, why, state} -> broke(run, visit, scope, state, io, why)
+      {:error, why, state} ->
+        broke(run, visit, scope, state, io, why, slot: slot, day: stamp, parameter: parameter.key)
     end
   end
 
@@ -519,7 +520,7 @@ defmodule Alavi.Copy.Copier do
 
   # A stamp not where the scan found it: the meter has stored a new entry
   # since, shifting the slots. Scanned again, once; a second shift fails the meter.
-  defp broke(run, visit, %{rescans: 0} = scope, state, _io, {:shifted, _expected, _found}) do
+  defp broke(run, visit, %{rescans: 0} = scope, state, _io, {:shifted, _expected, _found}, _at) do
     scope = %{
       scope
       | slots: Stores.slots(scope.store, scope.available),
@@ -533,10 +534,12 @@ defmodule Alavi.Copy.Copier do
     {%{run | phase: {:scan, visit, scope}}, state}
   end
 
-  defp broke(run, visit, scope, state, io, why) do
+  # `at`: the slot, and the entry or day and parameter, the copy had reached, for the log.
+  defp broke(run, visit, scope, state, io, why, at) do
     if connected?(state, scope),
       do:
-        {%{run | phase: {:close, visit, scope}}, failed(state, visit.meter, {scope.store, why})},
+        {%{run | phase: {:close, visit, scope}},
+         failed(state, visit.meter, {scope.store, why, at})},
       else: lost(%{run | phase: {:copy, visit, scope}}, visit, state, io, why)
   end
 
