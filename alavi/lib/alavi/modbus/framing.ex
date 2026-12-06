@@ -6,7 +6,7 @@ defmodule Alavi.Modbus.Framing do
     is matched to its request only by order.
   """
 
-  alias Alavi.Modbus.{CRC, PDU, Selector}
+  alias Alavi.Modbus.{ClockWrite, CRC, PDU, Selector}
 
   @type t :: :tcp | :rtu_over_tcp
   @type unit_id :: 0..255
@@ -33,6 +33,11 @@ defmodule Alavi.Modbus.Framing do
   def encode_selector(framing, transaction_id, unit_id, request),
     do: frame(framing, transaction_id, unit_id, Selector.bytes(request))
 
+  # contract: test/alavi/modbus/framing_test.exs "encode_clock/4"
+  @spec encode_clock(t(), transaction_id(), unit_id(), ClockWrite.t()) :: binary()
+  def encode_clock(framing, transaction_id, unit_id, request),
+    do: frame(framing, transaction_id, unit_id, ClockWrite.bytes(request))
+
   defp frame(:tcp, transaction_id, unit_id, pdu),
     do: <<transaction_id::16, 0::16, byte_size(pdu) + 1::16, unit_id, pdu::binary>>
 
@@ -42,7 +47,8 @@ defmodule Alavi.Modbus.Framing do
   # contract: test/alavi/modbus/framing_test.exs "decode_response/2"
   @doc """
   RTU decoding assumes the frame answers a read (function code 03/04), a
-  selector write (06/16, a fixed four bytes after the code) or is an exception.
+  selector or clock write (06/16, a fixed four bytes after the code) or is an
+  exception.
   """
   @spec decode_response(t(), binary()) ::
           {:ok, frame(), binary()} | :incomplete | {:error, decode_error()}

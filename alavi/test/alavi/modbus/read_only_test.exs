@@ -1,11 +1,13 @@
 defmodule Alavi.Modbus.ReadOnlyTest do
   @moduledoc """
-  The collector writes nothing to a meter but a selector: the only request
-  `Alavi.Modbus.PDU` can build is a read, the one exception is
-  `Alavi.Modbus.Selector` (its own tests pin what it can build), only
-  `Alavi.Selectors.Session` builds one or has it sent (its tests pin that it
-  saves what to put back first), and only the client touches a socket a meter
-  could be on (the clock check's UDP socket sends only SNTP).
+  The collector writes nothing to a meter but a selector or its clock: the
+  only request `Alavi.Modbus.PDU` can build is a read, the two exceptions are
+  `Alavi.Modbus.Selector` and `Alavi.Modbus.ClockWrite` (their own tests pin
+  what each can build), only `Alavi.Selectors.Session` builds a selector
+  write or has one sent (its tests pin that it saves what to put back
+  first), nothing yet builds a clock write or has one sent, and only the
+  client touches a socket a meter could be on (the clock check's UDP socket
+  sends only SNTP).
   """
   use ExUnit.Case, async: true
   use ExUnitProperties
@@ -25,8 +27,9 @@ defmodule Alavi.Modbus.ReadOnlyTest do
   }
   @socket_modules [:gen_tcp, :gen_udp, :gen_sctp, :socket]
 
-  # The one module allowed to build a write request.
+  # The two modules allowed to build a write request.
   @selector "alavi/modbus/selector.ex"
+  @clock_write "alavi/modbus/clock_write.ex"
   # The one module allowed to ask for one, and to have it sent.
   @session "alavi/selectors/session.ex"
   @client "alavi/modbus/client.ex"
@@ -55,7 +58,7 @@ defmodule Alavi.Modbus.ReadOnlyTest do
       end
     end
 
-    test "a request struct is built only in read_request/3, and a write's only in the selector" do
+    test "a request struct is built only in read_request/3, and a write's only in its two modules" do
       constructions =
         for file <- lib_files(),
             {name, struct} <- struct_constructions(file),
@@ -65,18 +68,30 @@ defmodule Alavi.Modbus.ReadOnlyTest do
 
       assert Enum.sort(constructions) == [
                {:read, "alavi/modbus/pdu.ex", :read_request},
+               {:write, @clock_write, :build},
                {:write, @selector, :build}
              ]
     end
 
-    test "no binary outside the selector starts with a write function code" do
+    test "no binary outside the two write modules starts with a write function code" do
       files =
         for file <- lib_files(),
             write_binaries(file) != [],
             uniq: true,
             do: relative(file)
 
-      assert files == [@selector]
+      assert Enum.sort(files) == [@clock_write, @selector]
+    end
+
+    test "nothing asks for a clock write, or has one sent" do
+      callers =
+        for file <- lib_files(),
+            relative(file) not in [@client, @clock_write],
+            call <- clock_calls(file),
+            uniq: true,
+            do: {relative(file), call}
+
+      assert callers == []
     end
 
     test "only the selector session asks for a selector write, or has one sent" do
@@ -229,10 +244,12 @@ defmodule Alavi.Modbus.ReadOnlyTest do
 
   defp own_struct("alavi/modbus/pdu.ex"), do: :read
   defp own_struct(@selector), do: :write
+  defp own_struct(@clock_write), do: :write
   defp own_struct(_file), do: nil
 
   defp aliased_struct(:PDU), do: :read
   defp aliased_struct(:Selector), do: :write
+  defp aliased_struct(:ClockWrite), do: :write
   defp aliased_struct(_name), do: nil
 
   # Every bitstring whose first segment is a literal write function code,
@@ -272,6 +289,34 @@ defmodule Alavi.Modbus.ReadOnlyTest do
 
         :write_selector = node, acc ->
           {node, [:write_selector | acc]}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    found
+  end
+
+  # Calls of `ClockWrite.adjust` or `ClockWrite.set` (by alias, or `apply/3`),
+  # and any mention of `write_clock` at all: a call, a capture, or the bare atom.
+  defp clock_calls(file) do
+    {_, found} =
+      Macro.prewalk(quoted(file), [], fn
+        {:., _, [{:__aliases__, _, parts}, fun]} = node, acc when fun in [:adjust, :set] ->
+          {node, if(List.last(parts) == :ClockWrite, do: [fun | acc], else: acc)}
+
+        {:apply, _, [{:__aliases__, _, parts}, fun | _]} = node, acc
+        when fun in [:adjust, :set] ->
+          {node, if(List.last(parts) == :ClockWrite, do: [fun | acc], else: acc)}
+
+        {:write_clock, _, _} = node, acc ->
+          {node, [:write_clock | acc]}
+
+        {:., _, [_module, :write_clock]} = node, acc ->
+          {node, [:write_clock | acc]}
+
+        :write_clock = node, acc ->
+          {node, [:write_clock | acc]}
 
         node, acc ->
           {node, acc}

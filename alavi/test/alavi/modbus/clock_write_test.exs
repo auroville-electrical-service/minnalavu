@@ -1,0 +1,133 @@
+defmodule Alavi.Modbus.ClockWriteTest do
+  use ExUnit.Case, async: true
+  use ExUnitProperties
+
+  alias Alavi.Decode.Stored, as: Decode
+  alias Alavi.Modbus.ClockWrite
+  alias Alavi.Profile
+
+  @contract Path.expand("../../../../contract", __DIR__)
+
+  # The whole allowlist, written out: a change to any address, word order or
+  # epoch must change this table too.
+  @allowlist [
+    {"elite_440", :adjust, 173, :low_first, ~N[1988-01-01 00:00:00], "elite_440-a"},
+    {"elite_440", :set, 73, :low_first, ~N[1988-01-01 00:00:00], "elite_440-a"},
+    {"elite_500", :adjust, 173, :high_first, ~N[2000-01-01 00:00:00], "elite_500-a"},
+    {"elite_500", :set, 1871, :high_first, ~N[2000-01-01 00:00:00], "elite_500-a"}
+  ]
+
+  @noon ~N[2026-12-06 12:00:00]
+
+  describe "allowlist/0" do
+    test "is exactly the pinned table" do
+      entries =
+        for e <- ClockWrite.allowlist(),
+            do: {e.model, e.kind, e.address, e.word_order, e.epoch, e.source}
+
+      assert entries == @allowlist
+    end
+
+    test "each adjust writes the register its profile reads the meter clock from, as it reads it" do
+      for %{kind: :adjust} = e <- ClockWrite.allowlist() do
+        {:ok, profile} = Profile.load(Path.join(@contract, "profiles/#{e.model}.json"))
+
+        assert Map.take(profile.meter_clock, [:address, :word_order, :epoch]) ==
+                 Map.take(e, [:address, :word_order, :epoch])
+      end
+    end
+  end
+
+  describe "adjust/3" do
+    test "each model writes its clock register's two words with code 16, in its own word order" do
+      # 2026-12-06 12:00:00 is 1,228,564,800 s after 1988 (0x493A_6940) and
+      # 849,873,600 s after 2000 (0x32A8_0AC0).
+      assert {:ok, w440} = ClockWrite.adjust("elite_440", ~N[2026-12-06 12:01:00], @noon)
+      assert ClockWrite.bytes(w440) == <<16, 173::16, 2::16, 4, 0x6940::16, 0x493A::16>>
+
+      assert {:ok, w500} = ClockWrite.adjust("elite_500", ~N[2026-12-06 11:59:00], @noon)
+      assert ClockWrite.bytes(w500) == <<16, 173::16, 2::16, 4, 0x32A8::16, 0x0AC0::16>>
+      assert ClockWrite.kind(w500) == :adjust
+    end
+
+    test "steps at most 120 s either way from the meter's time" do
+      for model <- ["elite_440", "elite_500"], step <- [-120, 120] do
+        assert {:ok, _} = ClockWrite.adjust(model, NaiveDateTime.add(@noon, -step), @noon)
+      end
+
+      for model <- ["elite_440", "elite_500"], step_ms <- [-120_001, 120_001] do
+        meter_time = NaiveDateTime.add(@noon, -step_ms, :millisecond)
+        assert {:error, :step_too_large} = ClockWrite.adjust(model, meter_time, @noon)
+      end
+    end
+
+    test "carries the time to the second, dropping any fraction" do
+      to = ~N[2026-12-06 12:00:00.750]
+      assert {:ok, w} = ClockWrite.adjust("elite_440", @noon, to)
+      assert ClockWrite.time(w) == @noon
+    end
+
+    test "no other model, and no time before the epoch or past the u32" do
+      assert {:error, :not_allowed} = ClockWrite.adjust("elite_443", @noon, @noon)
+      t = ~N[1987-12-31 23:59:59]
+      assert {:error, :out_of_range} = ClockWrite.adjust("elite_440", t, t)
+      t = ~N[2136-02-07 06:28:16]
+      assert {:error, :out_of_range} = ClockWrite.adjust("elite_500", t, t)
+    end
+  end
+
+  describe "set/2" do
+    test "writes each model's MtrTimeSet, any distance from the meter's time" do
+      assert {:ok, w440} = ClockWrite.set("elite_440", @noon)
+      assert ClockWrite.bytes(w440) == <<16, 73::16, 2::16, 4, 0x6940::16, 0x493A::16>>
+      assert ClockWrite.kind(w440) == :set
+
+      assert {:ok, w500} = ClockWrite.set("elite_500", @noon)
+      assert ClockWrite.bytes(w500) == <<16, 1871::16, 2::16, 4, 0x32A8::16, 0x0AC0::16>>
+    end
+
+    test "no other model" do
+      assert {:error, :not_allowed} = ClockWrite.set("elite_443", @noon)
+    end
+  end
+
+  property "every write is code 16 of two registers at an allowlisted address, and its words read back as its time" do
+    check all e <- member_of(ClockWrite.allowlist()),
+              seconds <- integer(0..0xFFFF_FFFF),
+              max_runs: 1_000 do
+      to = NaiveDateTime.add(e.epoch, seconds)
+
+      {:ok, w} =
+        case e.kind do
+          :adjust -> ClockWrite.adjust(e.model, to, to)
+          :set -> ClockWrite.set(e.model, to)
+        end
+
+      assert <<16, address::16, 2::16, 4, first::16, second::16>> = ClockWrite.bytes(w)
+      assert address == e.address
+      assert {:ok, ^to} = Decode.stamp(e, [first, second])
+      assert ClockWrite.time(w) == to
+    end
+  end
+
+  describe "parse_reply/2" do
+    setup do
+      {:ok, w} = ClockWrite.set("elite_500", @noon)
+      %{w: w}
+    end
+
+    test "the echo of address and count is success", %{w: w} do
+      assert :ok = ClockWrite.parse_reply(w, <<16, 1871::16, 2::16>>)
+    end
+
+    test "an exception is the meter's refusal", %{w: w} do
+      assert {:error, {:exception, 3}} = ClockWrite.parse_reply(w, <<0x90, 3>>)
+    end
+
+    test "anything else is a mismatch", %{w: w} do
+      for reply <- [<<16, 173::16, 2::16>>, <<16, 1871::16, 1::16>>, <<6, 1871::16, 2::16>>, <<>>] do
+        assert {:error, :echo_mismatch} = ClockWrite.parse_reply(w, reply)
+      end
+    end
+  end
+end

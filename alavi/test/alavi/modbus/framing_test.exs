@@ -5,7 +5,7 @@ defmodule Alavi.Modbus.FramingTest do
   doctest Alavi.Modbus.CRC
   doctest Alavi.Modbus.PDU
 
-  alias Alavi.Modbus.{CRC, Framing, PDU, Selector}
+  alias Alavi.Modbus.{ClockWrite, CRC, Framing, PDU, Selector}
 
   describe "encode/4" do
     test "RTU request matches a published example frame" do
@@ -31,9 +31,19 @@ defmodule Alavi.Modbus.FramingTest do
     end
   end
 
+  describe "encode_clock/4" do
+    test "frames a clock write as it frames a read" do
+      {:ok, w} = ClockWrite.set("elite_440", ~N[2026-12-06 12:00:00])
+      pdu = <<16, 73::16, 2::16, 4, 0x6940::16, 0x493A::16>>
+
+      assert Framing.encode_clock(:tcp, 7, 1, w) == <<7::16, 0::16, 11::16, 1, pdu::binary>>
+      assert Framing.encode_clock(:rtu_over_tcp, 0, 1, w) == CRC.append(<<1, pdu::binary>>)
+    end
+  end
+
   describe "decode_response/2" do
-    test "an RTU echo of a selector write decodes" do
-      for pdu <- [<<6, 520::16, 1::16>>, <<16, 900::16, 1::16>>] do
+    test "an RTU echo of a selector or clock write decodes" do
+      for pdu <- [<<6, 520::16, 1::16>>, <<16, 900::16, 1::16>>, <<16, 173::16, 2::16>>] do
         frame = CRC.append(<<1, pdu::binary>>)
         assert :incomplete = Framing.decode_response(:rtu_over_tcp, binary_part(frame, 0, 7))
         assert {:ok, %{pdu: ^pdu}, ""} = Framing.decode_response(:rtu_over_tcp, frame)

@@ -31,9 +31,9 @@ Each directory has a README with the detail.
 
 The collector reads only (function codes 03 and 04), with two narrow
 exceptions: a selector register that chooses which stored entry a meter shows,
-from an allowlist and put back afterwards (`Alavi.Modbus.Selector`), and,
-not yet built, the meter clock (a bounded adjustment, or a set on an
-operator's command). Nothing else is ever written to a meter.
+from an allowlist and put back afterwards (`Alavi.Modbus.Selector`), and the
+meter clock (`Alavi.Modbus.ClockWrite`: a bounded adjustment, or a set on an
+operator's command; nothing sends one yet). Nothing else is ever written to a meter.
 
 ## Status
 

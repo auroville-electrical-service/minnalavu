@@ -1,12 +1,13 @@
 defmodule Alavi.Modbus.Client do
   @moduledoc """
   A Modbus client for one TCP endpoint, one request in flight at a time. It
-  sends reads, and the one write `Alavi.Modbus.Selector` builds. Reconnecting
+  sends reads, and the writes `Alavi.Modbus.Selector` and
+  `Alavi.Modbus.ClockWrite` build. Reconnecting
   is not free: small bridges may hold a closed connection's slot for a while
   and refuse the next one.
   """
 
-  alias Alavi.Modbus.{CRC, Framing, PDU, Selector}
+  alias Alavi.Modbus.{ClockWrite, CRC, Framing, PDU, Selector}
 
   @enforce_keys [:socket, :framing, :timeout, :max_timeouts]
   defstruct [
@@ -188,8 +189,26 @@ defmodule Alavi.Modbus.Client do
     attempt(client, client.gateway_retries, fn client ->
       client
       |> exchange(unit_id, Selector.function_code(request), frame)
-      |> echoed(unit_id, request)
+      |> echoed(unit_id, &Selector.parse_reply(request, &1), Selector.settle_ms(request))
     end)
+  end
+
+  # contract: test/alavi/modbus/client_test.exs "write_clock/3"
+  @doc """
+  Sends one clock write, once: never again, not even after a gateway
+  exception, since the time it carries goes stale. Any failure but a Modbus
+  exception closes the connection, as for a selector write.
+  """
+  @spec write_clock(t(), 1..247, ClockWrite.t()) :: {:ok, t()} | {:error, write_error(), t()}
+  def write_clock(%__MODULE__{socket: nil} = client, _unit_id, _request),
+    do: {:error, :closed, client}
+
+  def write_clock(client, unit_id, request) when unit_id in 1..247 do
+    frame = &Framing.encode_clock(&1, &2, unit_id, request)
+
+    client
+    |> exchange(unit_id, ClockWrite.function_code(request), frame)
+    |> echoed(unit_id, &ClockWrite.parse_reply(request, &1), 0)
   end
 
   defp attempt(client, left, request) do
@@ -278,12 +297,12 @@ defmodule Alavi.Modbus.Client do
 
   defp crc_tail(_unit_id, _pdu, _n), do: nil
 
-  defp echoed({:ok, pdu, client}, unit_id, request) do
-    {result, client} = parsed(client, unit_id, pdu, &Selector.parse_reply(request, &1))
+  defp echoed({:ok, pdu, client}, unit_id, parse, settle_ms) do
+    {result, client} = parsed(client, unit_id, pdu, parse)
 
     case result do
       :ok ->
-        Process.sleep(Selector.settle_ms(request))
+        Process.sleep(settle_ms)
         {:ok, %{client | timeouts: 0}}
 
       {:error, {:exception, _} = reason} ->
@@ -294,10 +313,11 @@ defmodule Alavi.Modbus.Client do
     end
   end
 
-  defp echoed({:error, {:in_step, reason}, client}, _unit_id, _request),
+  defp echoed({:error, {:in_step, reason}, client}, _unit_id, _parse, _settle_ms),
     do: {:error, reason, close(client)}
 
-  defp echoed({:error, reason, client}, _unit_id, _request), do: {:error, reason, close(client)}
+  defp echoed({:error, reason, client}, _unit_id, _parse, _settle_ms),
+    do: {:error, reason, close(client)}
 
   # A deadline reached after a bad CRC reports the corruption, not a plain timeout.
   defp await(client, expected, deadline, skipped) do

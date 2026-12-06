@@ -67,9 +67,10 @@ contract or `central/`.
     stored history, snapshot or load-survey entry a meter shows), only from its
     allowlist, with its model's function code and a value in range, sent only
     through `Alavi.Selectors.Session`, which saves the values to put back first.
-  - The meter clock, through one module of its own (not built yet). The
-    collector may adjust a clock by at most ±2 minutes, against its own clock
-    as an NTP check grounds it. A forced set, a step of any size, is sent only
+  - The meter clock, through `Alavi.Modbus.ClockWrite` alone (nothing sends
+    one yet). The collector may adjust a clock by at most ±2 minutes, to NTP
+    time from a check taken just before, never to its own unsynced clock.
+    A forced set, a step of any size, is sent only
     on an operator's command for one meter, after that meter is copied in
     full. Each write is stored raw with the clock read before and after it.
 

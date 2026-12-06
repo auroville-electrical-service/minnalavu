@@ -2,7 +2,7 @@ defmodule Alavi.Modbus.ClientTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Alavi.Modbus.{Client, CRC, Selector}
+  alias Alavi.Modbus.{Client, ClockWrite, CRC, Selector}
   alias Alavi.{Profile, Reader}
   alias Simulator.Meter
 
@@ -397,6 +397,78 @@ defmodule Alavi.Modbus.ClientTest do
 
       assert {[%{kind: :rejected, reason: :malformed_frame, bytes: ^frame}], _} =
                Client.take_anomalies(client)
+    end
+  end
+
+  describe "write_clock/3" do
+    setup do
+      {:ok, write} = ClockWrite.set("elite_500", ~N[2026-12-06 12:00:00])
+      %{write: write, echo: <<16, 1871::16, 2::16>>}
+    end
+
+    test "tcp: the write goes out as its bytes, and its echo is success", %{write: w, echo: echo} do
+      me = self()
+      sent = ClockWrite.bytes(w)
+
+      port =
+        reply_once(fn request ->
+          send(me, {:sent, request})
+          tcp_reply(3, echo).(request)
+        end)
+
+      {:ok, client} = crc_client(port, false)
+      assert {:ok, %Client{socket: socket}} = Client.write_clock(client, 3, w)
+      assert socket != nil
+      assert_received {:sent, <<_::16, 0::16, 11::16, 3, ^sent::binary>>}
+    end
+
+    test "a meter's exception is returned, and keeps the connection", %{write: w} do
+      port = reply_once(tcp_reply(3, <<0x90, 0x03>>))
+      {:ok, client} = crc_client(port, false)
+
+      assert {:error, {:exception, 3}, %Client{socket: socket}} = Client.write_clock(client, 3, w)
+      assert socket != nil
+    end
+
+    test "a gateway exception is not sent again, whatever gateway_retries says", %{
+      write: w,
+      echo: echo
+    } do
+      me = self()
+
+      port =
+        replies([
+          fn request ->
+            send(me, :sent)
+            tcp_reply(3, <<0x90, 0x0A>>).(request)
+          end,
+          fn request ->
+            send(me, :sent)
+            tcp_reply(3, echo).(request)
+          end
+        ])
+
+      {:ok, client} = crc_client(port, false)
+
+      assert {:error, {:exception, 0x0A}, _client} =
+               client |> Client.gateway_retries(2) |> Client.write_clock(3, w)
+
+      assert_received :sent
+      refute_received :sent
+    end
+
+    test "a reply that is not the exact echo fails and closes the connection", %{write: w} do
+      port = reply_once(tcp_reply(3, <<16, 173::16, 2::16>>))
+      {:ok, client} = crc_client(port, false)
+
+      assert {:error, :echo_mismatch, %Client{socket: nil}} = Client.write_clock(client, 3, w)
+    end
+
+    test "tcp: a write that times out closes the connection", %{write: w} do
+      ctx = start_chain(:tcp)
+      Simulator.faults(ctx.sim, delay_ms: @timeout * 2)
+      {:ok, client} = connect(ctx)
+      assert {:error, :timeout, %Client{socket: nil}} = Client.write_clock(client, 3, w)
     end
   end
 
