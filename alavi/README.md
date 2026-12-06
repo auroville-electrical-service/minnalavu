@@ -119,6 +119,12 @@ stale transaction id, a reply that does not parse), they are logged in hex
 with the endpoint and unit, so a misbehaving device can be diagnosed from the
 log alone. `raw_bytes_log` in the settings caps this per endpoint: bytes shown
 per line, and lines per window, then one line counting what was suppressed.
+An endpoint marked `trailing_crc` in the polling config has a gateway that
+pads a Modbus TCP reply with the reply's own RTU CRC: a reply that does not
+parse is taken without those one or two bytes when they are exactly that CRC.
+Such replies are not logged; each unit's count of them per day goes to the
+server with its request latency (`crc_trimmed`). Over Modbus TCP, a reply
+that does not parse keeps the connection, so a retry is sent on it.
 
 A meter's rounds fall on slots of the collector's local clock: multiples of
 its `interval_ms`, which divides a day, from local midnight (at 6 h, 00:00,
@@ -150,6 +156,41 @@ start. A name the meter does not give (blank, not printable, or exception 02,
 no such register) is sent as null; any other refusal fails the names read. A
 names read that fails is logged and tried again the next round; it is never a
 missed read, and readings never wait on it.
+
+A unit listed under an endpoint's `probe` has no profile yet: none of its
+registers is read. When the poller starts, and then daily, it is sent every
+loaded profile's identity reads, at each profile's own addresses, and the
+words or the refusal each got go to the server raw; the store sets its
+profile from them.
+
+## Copies
+
+Each meter also stores its own history: billing histories, daily snapshots
+and load-survey days. For an endpoint whose `copy` is set, the collector
+copies these each day inside the polling config's `copy_window`, by its own
+local wall clock (`Alavi.Copy.Run`). Per meter, a visit reads its identity
+and its own clock, then for each store opens a selector session
+(`Alavi.Selectors.Session`, which saves the values to put back first), scans
+the stored stamps newest first, copies the entries not yet copied oldest
+first, puts the selectors back, and reads the clock again. A load-survey day
+is copied one parameter at a time, and the current day each night for the
+intervals the meter's clock has ended.
+
+How far each meter has got is kept per serial in
+`<buffer dir>/selectors/copied/<serial>.copied` (`Alavi.Copy.Progress`), saved after
+the entries it covers are in the buffer, so a crash copies an entry again
+at most once. A store that fails closes its session and the visit goes on
+to the next; the log names the slot, and the entry or day and parameter,
+the copy had reached. A read or selector write that the gateway answers
+with exception 0A or 0B is sent again, up to the endpoint's `retries`.
+Stopping the collector (`stop.ps1`) ends a copy at an entry boundary with
+its session closed. A copy whose session could not be closed leaves a
+restore owed (above), and no copy starts until it is done.
+
+The server can also ask, in an ingest answer, for a meter to be read now or
+for a range of its stores to be copied again (a fill, run in the next copy
+windows until it expires); readings and entries made for a request carry
+its ID (`Alavi.Intake`).
 
 ## Clock
 
