@@ -13,8 +13,8 @@ The directory is not named `minnalavu/`, since that is the repo itself.
   (one static binary; it records applied versions in `public.schema_migrations`).
   Forward only: a rollback would drop raw data, so a mistake is undone by a new
   migration. Never edit one that has been applied anywhere that matters.
-  `0038_baseline.sql` is the schema the first 38 migrations left, in one file
-  with a comment on every object; a store already at 0038 has nothing
+  `0050_baseline.sql` is the schema the first 50 migrations left, in one file
+  with a comment on every object; a store already at 0050 has nothing
   pending, and the old files are in git history.
 - `test/*.sql`: the SQL tests, each a transaction that is rolled back; helpers in
   `test/lib/assert.sql`.
@@ -202,9 +202,9 @@ Collectors are `store.collectors`.
   a new interval, a retirement or a swap adds a row. Nothing in `registry` is
   ever updated or deleted (triggers refuse it, even for the owner). A mistake
   is corrected by a row with the same `valid_from`; the one recorded last
-  holds, and the mistaken row is kept. The one exception was migration 0043,
-  which deleted the meters registered before the rule below whose serial no
-  reading had carried.
+  holds, and the mistaken row is kept. The one exception was a migration
+  of 2026-12-01 (now in the baseline's history), which deleted the meters
+  registered before the rule below whose serial no reading had carried.
 - A serial is registered only once a reading has carried it:
   `admin.register_meter`, and `admin.swap_meter` for the new meter, refuse
   one that none has (SQLSTATE 23503). A target is polled without a meter;

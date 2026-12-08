@@ -69,7 +69,7 @@ On the new server, at the same TimescaleDB version:
     psql -U postgres -c 'ALTER DATABASE minnalavu SET jit = off'
 
 The dump carries no database settings, so the last line puts back what
-migration 0042 set; without it `health.problems` slows to many seconds.
+the baseline sets; without it `health.problems` slows to many seconds.
 
 Keep the owners: no `--no-owner`. Grants are the store's interface.
 `refuse_change` refuses UPDATE, DELETE and TRUNCATE, not INSERT, and the

@@ -1,7 +1,7 @@
 -- migrate:up
 
--- The store's schema as migrations 0001-0038 left it, in one file: a store
--- already at 0038 has nothing pending, and a new one is built from this.
+-- The store's schema as migrations 0001-0050 left it, in one file: a store
+-- already at 0050 has nothing pending, and a new one is built from this.
 -- Forward only, as before: change it with a new migration, never by editing
 -- this one.
 
@@ -39,6 +39,21 @@ END
 $$;
 ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
+-- No JIT compilation in this database, for every role. The health views'
+-- lateral lookups make the planner's estimates large enough to compile, and
+-- compiling cost more than the query: health.problems took 16 s with it and
+-- 1.3 s without, on a store of a few weeks' readings from ~400 meters. A
+-- database setting, so the server's other databases keep their own; it
+-- holds for sessions started after it. pg_dump leaves it out unless run with
+-- --create, so a restore into an existing database sets it again
+-- (skills/minnalavu-ops/store-move.md).
+-- contract: central/test/health.sql
+DO $$
+BEGIN
+  EXECUTE format('ALTER DATABASE %I SET jit = off', current_database());
+END
+$$;
+
 -- SQL-language bodies name tables defined further down; each is checked by
 -- the SQL tests, which call it.
 SET LOCAL check_function_bodies = false;
@@ -67,6 +82,14 @@ COMMENT ON SCHEMA health IS
   'Views of collection health. The role monitor may read them and nothing else.';
 GRANT USAGE ON SCHEMA health TO monitor;
 
+-- What a reader of the meters' own stores may rely on, as an interface: a row
+-- is keyed on (meter_serial, register_key, meter_time) and never changes once
+-- it is shown, so a reader may keep the key as a pointer. The evidence of
+-- each copy (slot, address, batch) stays in health.stored_entries.
+-- contract: central/test/meter_stores.sql, central/test/grants.sql
+CREATE SCHEMA meter_stores;
+GRANT USAGE ON SCHEMA meter_stores TO monitor;
+
 -- ==== store =================================================================
 
 -- How a clock check ended, as batch.v1 names it. The names the batch schema
@@ -94,6 +117,15 @@ CREATE TYPE store.clock_source AS ENUM (
     'ntp',
     'rtc',
     'unsynced'
+);
+
+-- One part of a meter's identity a profile version reads and a probe
+-- compares: its product code, its serial or its energy unit. The names the
+-- batch schema's probe check allows (contract/schema/batch.v1.schema.json).
+CREATE TYPE store.identity_check AS ENUM (
+    'product_code',
+    'serial',
+    'energy_unit'
 );
 
 -- Why a due read gave no reading, as batch.v1 names it. decode and
@@ -352,8 +384,7 @@ CREATE TABLE store.readings (
     profile_version bigint NOT NULL
 );
 
--- Without TimescaleDB's index on the time column alone: nothing reads by it,
--- and timed at 1,500 meters (9.7M readings) no health view needs it.
+-- Without TimescaleDB's index on the time column alone, which nothing reads by.
 SELECT create_hypertable('store.readings', by_range('read_at', INTERVAL '7 days'), create_default_indexes => false);
 
 COMMENT ON COLUMN store.readings.meter_serial IS 'The serial the meter reported in the round the reading was taken in.';
@@ -367,9 +398,6 @@ COMMENT ON COLUMN store.readings.product_code IS 'The product code the meter rep
 ALTER TABLE store.readings
     ADD CONSTRAINT readings_key UNIQUE (meter_serial, register_key, read_at);
 
--- NOT VALID, as it was added: rows stored before readings carried a product
--- code keep none, since raw readings are never changed. Every row written
--- since must have one.
 ALTER TABLE store.readings
     ADD CONSTRAINT readings_product_code_not_null NOT NULL product_code NOT VALID;
 
@@ -411,7 +439,6 @@ CREATE TABLE store.reading_conflicts (
 ALTER TABLE ONLY store.reading_conflicts
     ADD CONSTRAINT reading_conflicts_pkey PRIMARY KEY (batch_id, meter_serial, register_key, read_at);
 
--- NOT VALID, as on store.readings.
 ALTER TABLE store.reading_conflicts
     ADD CONSTRAINT reading_conflicts_product_code_not_null NOT NULL product_code NOT VALID;
 
@@ -547,8 +574,10 @@ CREATE TABLE store.latency_days (
     batch_id uuid NOT NULL,
     late_data bigint,
     late_exceptions jsonb,
+    crc_trimmed bigint,
     CONSTRAINT late_counted_whole CHECK (((late_data IS NULL) = (late_exceptions IS NULL))),
     CONSTRAINT latency_days_buckets_check CHECK (((array_ndims(buckets) = 1) AND (0 <= ALL (buckets)))),
+    CONSTRAINT latency_days_crc_trimmed_check CHECK ((crc_trimmed >= 0)),
     CONSTRAINT latency_days_late_data_check CHECK ((late_data >= 0)),
     CONSTRAINT latency_days_late_exceptions_check CHECK ((jsonb_typeof(late_exceptions) = 'object'::text)),
     CONSTRAINT latency_days_max_ms_check CHECK ((max_ms >= 0)),
@@ -565,6 +594,8 @@ COMMENT ON COLUMN store.latency_days.buckets IS 'The answers in each bucket of b
 COMMENT ON COLUMN store.latency_days.late_data IS 'Data replies from the unit that came too late for their request and were skipped as stale; NULL when the collector did not count late replies.';
 
 COMMENT ON COLUMN store.latency_days.late_exceptions IS 'Late exception replies by exception code, in decimal: {"11": 2}; a code with none is absent. NULL exactly when late_data is.';
+
+COMMENT ON COLUMN store.latency_days.crc_trimmed IS 'Replies from the unit taken without the RTU CRC its gateway appended inside the Modbus TCP frame, at an endpoint marked trailing_crc; NULL when the collector did not count them.';
 
 ALTER TABLE ONLY store.latency_days
     ADD CONSTRAINT latency_days_pkey PRIMARY KEY (collector_id, endpoint_host, endpoint_port, unit_id, day, poller_started_at);
@@ -706,6 +737,53 @@ CREATE TABLE store.meter_clock_read_conflicts (
   FOREIGN KEY (profile, profile_version) REFERENCES store.profile_versions (profile, version)
 );
 
+-- Where a profile version reads a meter's identity: its identity section,
+-- one row per check. accept: the product codes it polls, for product_code
+-- only. Immutable with its version.
+-- contract: central/test/profiles.sql
+CREATE TABLE store.profile_identity (
+  profile text NOT NULL,
+  version bigint NOT NULL,
+  identity_check store.identity_check NOT NULL,
+  register_table store.register_table NOT NULL,
+  address integer NOT NULL CHECK (address BETWEEN 0 AND 65535),
+  count smallint NOT NULL CHECK (count BETWEEN 1 AND 125),
+  accept text[],
+  PRIMARY KEY (profile, version, identity_check),
+  FOREIGN KEY (profile, version) REFERENCES store.profile_versions (profile, version),
+  CONSTRAINT profile_identity_accept
+    CHECK ((identity_check = 'product_code') = (accept IS NOT NULL AND cardinality(accept) > 0))
+);
+
+-- Each probe read as it came: the words, or the failure (reason, exception
+-- code, detail). Keyed on where, when and under which profile's identity
+-- check, as a collector sends it; a host and port are unique only per
+-- collector. The read's table, address and count are its profile version's
+-- (store.profile_identity).
+-- contract: central/test/ingest.sql
+CREATE TABLE store.probe_reads (
+  endpoint_host text NOT NULL,
+  endpoint_port integer NOT NULL,
+  unit_id smallint NOT NULL,
+  probed_at timestamptz NOT NULL,
+  profile text NOT NULL,
+  profile_version bigint NOT NULL,
+  identity_check store.identity_check NOT NULL,
+  words integer[],
+  reason store.missed_reason,
+  exception_code smallint,
+  detail text,
+  collector_id text NOT NULL REFERENCES store.collectors (id),
+  batch_id uuid NOT NULL REFERENCES store.batches (batch_id),
+  FOREIGN KEY (profile, profile_version, identity_check)
+    REFERENCES store.profile_identity (profile, version, identity_check),
+  CONSTRAINT probe_reads_outcome CHECK ((words IS NULL) <> (reason IS NULL)),
+  CONSTRAINT probe_reads_key UNIQUE
+    (collector_id, endpoint_host, endpoint_port, unit_id, probed_at, profile, identity_check)
+);
+
+COMMENT ON COLUMN store.probe_reads.probed_at IS 'The collector''s clock when the probe of the unit started; see the batch''s clock_source.';
+
 -- A checked batch's clock checks as rows; none when it carries none.
 CREATE FUNCTION store.batch_clock_checks(b jsonb) RETURNS TABLE(t1 timestamp with time zone, t4 timestamp with time zone, trigger store.clock_check_trigger, server text, outcome store.clock_check_outcome, t2_unix numeric, t3_unix numeric, address inet, stratum smallint, leap smallint, reference_id bigint)
     LANGUAGE sql STABLE
@@ -742,7 +820,7 @@ CREATE FUNCTION store.batch_firmware_reads(b jsonb) RETURNS TABLE(meter_serial t
 $$;
 
 -- A checked batch's latency entries as rows; none when it carries none.
-CREATE FUNCTION store.batch_latency_days(b jsonb) RETURNS TABLE(endpoint_host text, endpoint_port integer, unit_id smallint, day date, poller_started_at timestamp with time zone, buckets_version bigint, retries bigint, timeouts bigint, max_ms bigint, buckets bigint[], late_data bigint, late_exceptions jsonb)
+CREATE FUNCTION store.batch_latency_days(b jsonb) RETURNS TABLE(endpoint_host text, endpoint_port integer, unit_id smallint, day date, poller_started_at timestamp with time zone, buckets_version bigint, retries bigint, timeouts bigint, max_ms bigint, buckets bigint[], late_data bigint, late_exceptions jsonb, crc_trimmed bigint)
     LANGUAGE sql STABLE
     AS $$
   SELECT l -> 'endpoint' ->> 'host', (l -> 'endpoint' ->> 'port')::numeric::integer,
@@ -756,7 +834,8 @@ CREATE FUNCTION store.batch_latency_days(b jsonb) RETURNS TABLE(endpoint_host te
          CASE WHEN l ? 'late' THEN coalesce(
            (SELECT jsonb_object_agg(x.key, (x.value #>> '{}')::numeric::bigint)
             FROM jsonb_each(l -> 'late' -> 'exceptions') x),
-           '{}') END
+           '{}') END,
+         (l ->> 'crc_trimmed')::numeric::bigint
   FROM jsonb_array_elements(coalesce(b -> 'latency', '[]')) l
 $$;
 
@@ -785,6 +864,22 @@ CREATE FUNCTION store.batch_missed_reads(b jsonb) RETURNS TABLE(meter_serial tex
          m -> 'endpoint' ->> 'host', (m -> 'endpoint' ->> 'port')::numeric::integer,
          (m ->> 'unit_id')::numeric::smallint
   FROM jsonb_array_elements(b -> 'missed_reads') m
+$$;
+
+-- A checked batch's probe reads as rows; none when it carries none.
+CREATE FUNCTION store.batch_probe_reads(b jsonb) RETURNS TABLE(endpoint_host text, endpoint_port integer, unit_id smallint, probed_at timestamp with time zone, profile text, profile_version bigint, identity_check store.identity_check, words integer[], reason store.missed_reason, exception_code smallint, detail text)
+    LANGUAGE sql STABLE
+    AS $$
+  SELECT p -> 'endpoint' ->> 'host', (p -> 'endpoint' ->> 'port')::numeric::integer,
+         (p ->> 'unit_id')::numeric::smallint, (p ->> 'probed_at')::timestamptz,
+         p ->> 'profile', (p ->> 'profile_version')::numeric::bigint,
+         (p ->> 'check')::store.identity_check,
+         CASE WHEN jsonb_typeof(p -> 'words') = 'array'
+              THEN ARRAY(SELECT w::numeric::integer FROM jsonb_array_elements_text(p -> 'words') w)
+         END,
+         (p ->> 'reason')::store.missed_reason, (p ->> 'exception_code')::numeric::smallint,
+         p ->> 'detail'
+  FROM jsonb_array_elements(coalesce(b -> 'probe_reads', '[]')) p
 $$;
 
 -- A checked batch's readings as rows, each value the decimal string it was sent as.
@@ -848,7 +943,7 @@ BEGIN
   PERFORM store.check_object(b, 'batch', ARRAY[
     'schema_version', 'batch_id', 'sent_at', 'clock', 'backlog', 'readings', 'missed_reads'],
     ARRAY['firmware_reads', 'clock_checks', 'latency', 'stored_entries', 'meter_clock_reads',
-          'fill_results']);
+          'fill_results', 'probe_reads']);
   IF b -> 'schema_version' <> '1'::jsonb THEN
     PERFORM store.reject('batch.schema_version', 'must be 1');
   END IF;
@@ -921,6 +1016,13 @@ BEGIN
     PERFORM store.check_array(b -> 'fill_results', 'batch.fill_results', 0, 2147483647);
     FOR e IN SELECT value, ordinality - 1 AS i FROM jsonb_array_elements(b -> 'fill_results') WITH ORDINALITY LOOP
       PERFORM store.check_fill_result(e.value, format('batch.fill_results[%s]', e.i));
+    END LOOP;
+  END IF;
+
+  IF b ? 'probe_reads' THEN
+    PERFORM store.check_array(b -> 'probe_reads', 'batch.probe_reads', 0, 2147483647);
+    FOR e IN SELECT value, ordinality - 1 AS i FROM jsonb_array_elements(b -> 'probe_reads') WITH ORDINALITY LOOP
+      PERFORM store.check_probe_read(e.value, format('batch.probe_reads[%s]', e.i));
     END LOOP;
   END IF;
 END
@@ -1314,7 +1416,7 @@ DECLARE
 BEGIN
   PERFORM store.check_object(v, path, ARRAY[
     'endpoint', 'unit_id', 'date', 'poller_started_at', 'buckets_version', 'retries',
-    'timeouts', 'max_ms', 'buckets'], ARRAY['late']);
+    'timeouts', 'max_ms', 'buckets'], ARRAY['late', 'crc_trimmed']);
   PERFORM store.check_object(v -> 'endpoint', path || '.endpoint', ARRAY['host', 'port']);
   PERFORM store.check_string(v -> 'endpoint' -> 'host', path || '.endpoint.host', 2147483647);
   PERFORM store.check_integer(v -> 'endpoint' -> 'port', path || '.endpoint.port', 1, 65535);
@@ -1334,6 +1436,9 @@ BEGIN
   END LOOP;
   IF v ? 'late' THEN
     PERFORM store.check_late(v -> 'late', path || '.late');
+  END IF;
+  IF v ? 'crc_trimmed' THEN
+    PERFORM store.check_count(v -> 'crc_trimmed', path || '.crc_trimmed', 0);
   END IF;
 END
 $$;
@@ -1467,6 +1572,83 @@ BEGIN
 END
 $$;
 
+-- A checked batch's probe reads against the catalog. A read under a profile
+-- version whose identity the store has not loaded is refused with 503, as a
+-- reading is, so the collector sends it again once it is; one of a check its
+-- version does not have, with 422.
+-- contract: central/test/ingest.sql
+CREATE FUNCTION store.check_probe_catalog(b jsonb) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  e record;
+BEGIN
+  FOR e IN
+    SELECT ordinality - 1 AS i, x ->> 'profile' AS profile,
+           (x ->> 'profile_version')::numeric::bigint AS version
+    FROM jsonb_array_elements(coalesce(b -> 'probe_reads', '[]')) WITH ORDINALITY r(x)
+    WHERE NOT EXISTS (
+      SELECT FROM store.profile_identity c
+      WHERE (c.profile, c.version, c.identity_check::text)
+            = (x ->> 'profile', (x ->> 'profile_version')::numeric::bigint, x ->> 'check'))
+    ORDER BY i
+  LOOP
+    IF NOT EXISTS (SELECT FROM store.profile_identity c
+                   WHERE (c.profile, c.version) = (e.profile, e.version)) THEN
+      RAISE SQLSTATE 'PT503' USING
+        MESSAGE = format('batch.probe_reads[%s]: profile %s version %s has no identity loaded in the store',
+                         e.i, e.profile, e.version),
+        HINT = 'Load it with central/bin/load-profiles; the batch is accepted once it is.';
+    END IF;
+    PERFORM store.reject(format('batch.probe_reads[%s].check', e.i),
+      format('is not an identity check of profile %s version %s', e.profile, e.version));
+  END LOOP;
+END
+$$;
+
+-- A probe read's fields: words, or a failure of the read itself.
+-- contract: central/test/schema.sql
+CREATE FUNCTION store.check_probe_read(v jsonb, path text) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  PERFORM store.check_object(v, path, ARRAY[
+    'endpoint', 'unit_id', 'probed_at', 'profile', 'profile_version', 'check', 'words', 'reason',
+    'exception_code', 'detail']);
+  PERFORM store.check_object(v -> 'endpoint', path || '.endpoint', ARRAY['host', 'port']);
+  PERFORM store.check_string(v -> 'endpoint' -> 'host', path || '.endpoint.host', 2147483647);
+  PERFORM store.check_integer(v -> 'endpoint' -> 'port', path || '.endpoint.port', 1, 65535);
+  PERFORM store.check_integer(v -> 'unit_id', path || '.unit_id', 1, 247);
+  PERFORM store.check_time(v -> 'probed_at', path || '.probed_at', 6, 'microseconds');
+  PERFORM store.check_string(v -> 'profile', path || '.profile', 2147483647);
+  PERFORM store.check_count(v -> 'profile_version', path || '.profile_version', 1);
+  PERFORM store.check_enum(v -> 'check', path || '.check',
+    enum_range(NULL::store.identity_check)::text[]);
+  IF v -> 'words' = 'null'::jsonb THEN
+    PERFORM store.check_enum(v -> 'reason', path || '.reason',
+      ARRAY(SELECT r::text FROM unnest(enum_range(NULL::store.missed_reason)) r
+            WHERE r NOT IN ('decode', 'profile_mismatch')));
+    IF v -> 'exception_code' <> 'null'::jsonb THEN
+      PERFORM store.check_integer(v -> 'exception_code', path || '.exception_code', 1, 255);
+    END IF;
+    IF v -> 'detail' <> 'null'::jsonb THEN
+      PERFORM store.check_string(v -> 'detail', path || '.detail', 200);
+    END IF;
+  ELSE
+    PERFORM store.check_words(v -> 'words', path || '.words', 1, 125);
+    IF v -> 'reason' <> 'null'::jsonb THEN
+      PERFORM store.reject(path || '.reason', 'must be null when there are words');
+    END IF;
+    IF v -> 'exception_code' <> 'null'::jsonb THEN
+      PERFORM store.reject(path || '.exception_code', 'must be null when there are words');
+    END IF;
+    IF v -> 'detail' <> 'null'::jsonb THEN
+      PERFORM store.reject(path || '.detail', 'must be null when there are words');
+    END IF;
+  END IF;
+END
+$$;
+
 -- contract: central/test/schema.sql
 CREATE FUNCTION store.check_reading(v jsonb, path text) RETURNS void
     LANGUAGE plpgsql
@@ -1566,6 +1748,19 @@ END
 $$;
 
 
+-- A profile file's identity section as catalog rows, at its version; an
+-- energy unit is one register.
+CREATE FUNCTION store.profile_document_identity(document jsonb, version bigint) RETURNS SETOF store.profile_identity
+    LANGUAGE sql IMMUTABLE
+    AS $$
+  SELECT document ->> 'profile', version, i.key::store.identity_check,
+         (i.value ->> 'table')::store.register_table, (i.value ->> 'address')::integer,
+         CASE WHEN i.key = 'energy_unit' THEN 1 ELSE (i.value ->> 'count')::smallint END,
+         CASE WHEN i.key = 'product_code'
+              THEN ARRAY(SELECT jsonb_array_elements_text(i.value -> 'accept')) END
+  FROM jsonb_each(coalesce(document -> 'identity', '{}')) i
+$$;
+
 -- A profile file's registers as catalog rows, at its version.
 CREATE FUNCTION store.profile_document_registers(document jsonb, version bigint) RETURNS SETOF store.profile_registers
     LANGUAGE sql IMMUTABLE
@@ -1654,7 +1849,9 @@ BEGIN
     'stored_entries',
     'stored_entry_conflicts',
     'meter_clock_reads',
-    'meter_clock_read_conflicts'
+    'meter_clock_read_conflicts',
+    'profile_identity',
+    'probe_reads'
   ] LOOP
     EXECUTE format(
       'CREATE TRIGGER refuse_change BEFORE UPDATE OR DELETE ON store.%I
@@ -1789,6 +1986,11 @@ CREATE VIEW store.ungrounded_readings AS
 -- compared exactly, Wh against kWh by ×1000 (varh, kvarh alike). A drop is
 -- suspect where neither reading is grounded: then it may be the clock, not
 -- the meter. The OS's claim is shown, never judged by.
+-- The reading before is found newest first on the readings key, and the
+-- search stops at the first cumulative one: the kind is a scalar subquery so
+-- the planner cannot make it a join, which would fetch every earlier reading
+-- of the register and sort them (23 s of health.problems' 39 s on a store
+-- of a few weeks' readings from ~400 meters).
 -- contract: central/test/energy.sql
 CREATE VIEW store.energy_drops AS
   SELECT r.meter_serial, r.register_key,
@@ -1815,14 +2017,19 @@ CREATE VIEW store.energy_drops AS
            NOT EXISTS (SELECT FROM store.ungrounded_readings u
                        WHERE (u.meter_serial, u.register_key, u.read_at)
                              = (q.meter_serial, q.register_key, q.read_at)) AS grounded
-    FROM store.readings q
+    FROM (
+      SELECT q.* FROM store.readings q
+      WHERE q.meter_serial = r.meter_serial AND q.register_key = r.register_key
+        AND q.read_at < r.read_at
+        AND (SELECT k.kind FROM store.profile_registers k
+             WHERE (k.profile, k.version, k.register_key)
+                   = (q.profile, q.profile_version, q.register_key)) = 'cumulative'
+      ORDER BY q.read_at DESC
+      LIMIT 1
+    ) q
     JOIN store.profile_registers qr
       ON (qr.profile, qr.version, qr.register_key) = (q.profile, q.profile_version, q.register_key)
     JOIN store.batches qb ON qb.batch_id = q.batch_id
-    WHERE q.meter_serial = r.meter_serial AND q.register_key = r.register_key
-      AND q.read_at < r.read_at AND qr.kind = 'cumulative'
-    ORDER BY q.read_at DESC
-    LIMIT 1
   ) p
   WHERE rr.kind = 'cumulative'
     AND r.value * CASE WHEN rr.unit IN ('kWh', 'kvarh') THEN 1000 ELSE 1 END
@@ -1912,6 +2119,7 @@ CREATE TABLE registry.endpoint_versions (
     interval_ms integer NOT NULL,
     copy boolean NOT NULL,
     retry_ms integer NOT NULL,
+    trailing_crc boolean NOT NULL,
     CONSTRAINT endpoint_versions_busy_backoff_ms_check CHECK (((busy_backoff_ms >= 0) AND (busy_backoff_ms <= 86400000))),
     CONSTRAINT endpoint_versions_check CHECK (((reconnect_backoff_max_ms >= reconnect_backoff_min_ms) AND (reconnect_backoff_max_ms <= 86400000))),
     CONSTRAINT endpoint_versions_host_check CHECK ((host ~ '^[^[:space:][:cntrl:]]{1,253}$'::text)),
@@ -1928,7 +2136,8 @@ CASE
     WHEN (interval_ms > 0) THEN ((86400000 % interval_ms) = 0)
     ELSE NULL::boolean
 END),
-    CONSTRAINT max_timeouts_for_tcp_only CHECK (((framing = 'tcp'::registry.framing) = (max_timeouts IS NOT NULL)))
+    CONSTRAINT max_timeouts_for_tcp_only CHECK (((framing = 'tcp'::registry.framing) = (max_timeouts IS NOT NULL))),
+    CONSTRAINT trailing_crc_for_tcp_only CHECK (((NOT trailing_crc) OR (framing = 'tcp'::registry.framing)))
 );
 
 COMMENT ON COLUMN registry.endpoint_versions.polled_by_other_system IS 'Another system (the existing monitoring server) polls this endpoint; collectors never connect to it.';
@@ -1936,6 +2145,8 @@ COMMENT ON COLUMN registry.endpoint_versions.polled_by_other_system IS 'Another 
 COMMENT ON COLUMN registry.endpoint_versions.copy IS 'Copy its meters'' stored entries within its collector''s copy window.';
 
 COMMENT ON COLUMN registry.endpoint_versions.retry_ms IS 'How soon a meter that gave no reading in a round is read again, until it answers; a target''s own retry_ms takes its place.';
+
+COMMENT ON COLUMN registry.endpoint_versions.trailing_crc IS 'The gateway may append the reply''s RTU CRC, its low byte or both bytes, inside a Modbus TCP frame; the collector then takes a reply without them when they are exactly that CRC. A gateway to check at its panel.';
 
 ALTER TABLE registry.endpoint_versions ALTER COLUMN version_id ADD GENERATED ALWAYS AS IDENTITY (
     SEQUENCE NAME registry.endpoint_versions_version_id_seq
@@ -1998,10 +2209,12 @@ CREATE TABLE registry.health_thresholds (
     meter_clock_step_after interval NOT NULL,
     meter_clock_far_after interval NOT NULL,
     copy_failing_interval interval NOT NULL,
+    endpoint_unreachable_share numeric NOT NULL,
     CONSTRAINT health_thresholds_backlog_near_capacity_check CHECK (((backlog_near_capacity > (0)::numeric) AND (backlog_near_capacity <= (1)::numeric))),
     CONSTRAINT health_thresholds_collector_silent_after_check CHECK ((collector_silent_after > '00:00:00'::interval)),
     CONSTRAINT health_thresholds_copy_failing_interval_check CHECK ((copy_failing_interval > '00:00:00'::interval)),
     CONSTRAINT health_thresholds_endpoint_error_rate_check CHECK (((endpoint_error_rate > (0)::numeric) AND (endpoint_error_rate <= (1)::numeric))),
+    CONSTRAINT health_thresholds_endpoint_unreachable_share_check CHECK (((endpoint_unreachable_share > (0)::numeric) AND (endpoint_unreachable_share <= (1)::numeric))),
     CONSTRAINT health_thresholds_history_behind_after_check CHECK ((history_behind_after > '00:00:00'::interval)),
     CONSTRAINT health_thresholds_load_survey_behind_after_elite_440_check CHECK ((load_survey_behind_after_elite_440 > '00:00:00'::interval)),
     CONSTRAINT health_thresholds_load_survey_behind_after_elite_500_check CHECK ((load_survey_behind_after_elite_500 > '00:00:00'::interval)),
@@ -2039,21 +2252,39 @@ COMMENT ON TABLE registry.targets IS 'One row per place to poll: a unit id on an
 -- valid_from, the one recorded last holds (registry.meter_history).
 -- contract: central/test/registry.sql
 CREATE TABLE registry.meter_versions (
-  version_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  serial text NOT NULL REFERENCES registry.meters (serial),
-  valid_from timestamptz NOT NULL CHECK (isfinite(valid_from)),
-  recorded_at timestamptz NOT NULL DEFAULT now(),
-  in_service boolean NOT NULL,
-  endpoint_id text NOT NULL,
-  unit_id smallint NOT NULL,
-  FOREIGN KEY (endpoint_id, unit_id) REFERENCES registry.targets (endpoint_id, unit_id)
+    version_id bigint NOT NULL,
+    serial text NOT NULL,
+    valid_from timestamp with time zone NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    in_service boolean NOT NULL,
+    endpoint_id text NOT NULL,
+    unit_id smallint NOT NULL,
+    CONSTRAINT meter_versions_valid_from_check CHECK (isfinite(valid_from))
 );
 
 COMMENT ON COLUMN registry.meter_versions.in_service IS 'false from the meter''s retirement on; the target then says where it was last.';
 
+ALTER TABLE registry.meter_versions ALTER COLUMN version_id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME registry.meter_versions_version_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+ALTER TABLE ONLY registry.meter_versions
+    ADD CONSTRAINT meter_versions_pkey PRIMARY KEY (version_id);
+
 CREATE INDEX meter_versions_endpoint_id_unit_id_idx ON registry.meter_versions USING btree (endpoint_id, unit_id);
 
 CREATE INDEX meter_versions_serial_valid_from_idx ON registry.meter_versions USING btree (serial, valid_from);
+
+ALTER TABLE ONLY registry.meter_versions
+    ADD CONSTRAINT meter_versions_endpoint_id_unit_id_fkey FOREIGN KEY (endpoint_id, unit_id) REFERENCES registry.targets(endpoint_id, unit_id);
+
+ALTER TABLE ONLY registry.meter_versions
+    ADD CONSTRAINT meter_versions_serial_fkey FOREIGN KEY (serial) REFERENCES registry.meters(serial);
 
 -- A target's profile and intervals from valid_from; of rows sharing a
 -- valid_from, the one recorded last holds (registry.target_history). An
@@ -2066,7 +2297,7 @@ CREATE TABLE registry.target_versions (
     valid_from timestamp with time zone NOT NULL,
     recorded_at timestamp with time zone DEFAULT now() NOT NULL,
     in_service boolean NOT NULL,
-    profile text NOT NULL,
+    profile text,
     interval_ms integer,
     retry_ms integer,
     CONSTRAINT interval_divides_a_day CHECK (
@@ -2081,6 +2312,8 @@ END),
 );
 
 COMMENT ON COLUMN registry.target_versions.in_service IS 'false from the target''s retirement on; the other columns then say how it was last polled.';
+
+COMMENT ON COLUMN registry.target_versions.profile IS 'The profile the unit is polled under, or NULL while it is not identified: the collector then probes it and reads no registers.';
 
 COMMENT ON COLUMN registry.target_versions.interval_ms IS 'How often the unit is read; NULL means its endpoint''s interval, as in the polling config.';
 
@@ -2240,6 +2473,7 @@ CREATE FUNCTION registry.collector_config(collector text) RETURNS jsonb
              'interval_ms', e.interval_ms,
              'retry_ms', e.retry_ms,
              'copy', e.copy,
+             'trailing_crc', CASE WHEN e.trailing_crc THEN true END,
              'meters', coalesce(
                (SELECT jsonb_agg(jsonb_build_object('unit_id', g.unit_id, 'serial', m.serial,
                                                     'profile', g.profile,
@@ -2250,8 +2484,14 @@ CREATE FUNCTION registry.collector_config(collector text) RETURNS jsonb
                 LEFT JOIN registry.meter_history m
                   ON (m.endpoint_id, m.unit_id) = (g.endpoint_id, g.unit_id)
                  AND m.in_service AND m.period @> now()
-                WHERE g.endpoint_id = e.endpoint_id AND g.in_service AND g.period @> now()),
-               '[]')) AS endpoint
+                WHERE g.endpoint_id = e.endpoint_id AND g.in_service AND g.period @> now()
+                  AND g.profile IS NOT NULL),
+               '[]'),
+             'probe',
+               (SELECT jsonb_agg(g.unit_id ORDER BY g.unit_id)
+                FROM registry.target_history g
+                WHERE g.endpoint_id = e.endpoint_id AND g.in_service AND g.period @> now()
+                  AND g.profile IS NULL)) AS endpoint
     FROM registry.endpoint_history e
     WHERE e.collector_id = collector AND e.in_service AND e.period @> now()
   ) x
@@ -2276,6 +2516,26 @@ BEGIN
   RAISE EXCEPTION '% on %.% refused: registry history is never changed or deleted',
     TG_OP, TG_TABLE_SCHEMA, TG_TABLE_NAME
     USING HINT = 'A change or correction is a new row, through the admin functions.';
+END
+$$;
+
+-- A serial enters the registry only once a reading has carried it: the
+-- registry holds what a meter reported, never a number from elsewhere. A
+-- target needs no serial to be polled, and every reading carries the one
+-- the meter reported, so a meter is registered from its first readings
+-- (health.unregistered_serials). Where it was read is not checked here:
+-- health.misplaced_serials reports a serial read away from its place.
+-- contract: central/test/registry.sql
+CREATE FUNCTION registry.require_read(serial text) RETURNS void
+    LANGUAGE plpgsql STABLE
+    AS $$
+#variable_conflict use_variable
+BEGIN
+  IF NOT EXISTS (SELECT FROM store.readings r WHERE r.meter_serial = serial) THEN
+    RAISE EXCEPTION 'no reading has carried serial %', serial
+      USING ERRCODE = 'foreign_key_violation',
+            HINT = 'Register a meter once it has been read; poll its target without one until then.';
+  END IF;
 END
 $$;
 
@@ -2313,7 +2573,7 @@ CREATE VIEW registry.endpoint_history AS
          v.in_service, v.collector_id, v.host, v.port, v.framing, v.polled_by_other_system,
          v.timeout_ms, v.max_timeouts, v.retries, v.busy_backoff_ms,
          v.reconnect_backoff_min_ms, v.reconnect_backoff_max_ms, v.interval_ms,
-         v.version_id, v.recorded_at, v.copy, v.retry_ms
+         v.version_id, v.recorded_at, v.copy, v.retry_ms, v.trailing_crc
   FROM (
     SELECT DISTINCT ON (endpoint_id, valid_from) *
     FROM registry.endpoint_versions
@@ -2778,7 +3038,7 @@ GRANT SELECT ON TABLE jobs.request_status TO minkanakku_staff;
 -- Change an endpoint from valid_from, stating its whole state: copy and
 -- retry_ms have no default, so leaving one out cannot change it unseen.
 -- contract: central/test/registry.sql
-CREATE FUNCTION admin.change_endpoint(endpoint_id text, valid_from timestamp with time zone, collector_id text, host text, port integer, framing registry.framing, polled_by_other_system boolean, timeout_ms integer, max_timeouts integer, retries integer, busy_backoff_ms integer, reconnect_backoff_min_ms integer, reconnect_backoff_max_ms integer, interval_ms integer, retry_ms integer, copy boolean) RETURNS bigint
+CREATE FUNCTION admin.change_endpoint(endpoint_id text, valid_from timestamp with time zone, collector_id text, host text, port integer, framing registry.framing, polled_by_other_system boolean, timeout_ms integer, max_timeouts integer, retries integer, busy_backoff_ms integer, reconnect_backoff_min_ms integer, reconnect_backoff_max_ms integer, interval_ms integer, retry_ms integer, copy boolean, trailing_crc boolean) RETURNS bigint
     LANGUAGE plpgsql
     AS $$
 #variable_conflict use_variable
@@ -2792,18 +3052,20 @@ BEGIN
   INSERT INTO registry.endpoint_versions
     (endpoint_id, valid_from, in_service, collector_id, host, port, framing,
      polled_by_other_system, timeout_ms, max_timeouts, retries, busy_backoff_ms,
-     reconnect_backoff_min_ms, reconnect_backoff_max_ms, interval_ms, retry_ms, copy)
+     reconnect_backoff_min_ms, reconnect_backoff_max_ms, interval_ms, retry_ms, copy,
+     trailing_crc)
   VALUES
     (endpoint_id, valid_from, true, collector_id, host, port, framing,
      polled_by_other_system, timeout_ms, max_timeouts, retries, busy_backoff_ms,
-     reconnect_backoff_min_ms, reconnect_backoff_max_ms, interval_ms, retry_ms, copy)
+     reconnect_backoff_min_ms, reconnect_backoff_max_ms, interval_ms, retry_ms, copy,
+     trailing_crc)
   RETURNING version_id INTO v;
   PERFORM registry.check_history();
   RETURN v;
 END
 $$;
 
-COMMENT ON FUNCTION admin.change_endpoint(endpoint_id text, valid_from timestamp with time zone, collector_id text, host text, port integer, framing registry.framing, polled_by_other_system boolean, timeout_ms integer, max_timeouts integer, retries integer, busy_backoff_ms integer, reconnect_backoff_min_ms integer, reconnect_backoff_max_ms integer, interval_ms integer, retry_ms integer, copy boolean) IS 'An endpoint''s whole state from valid_from: readdress it, move it to another collector, change how it is polled, switch copying on or off, or correct an earlier row. interval_ms divides a day.';
+COMMENT ON FUNCTION admin.change_endpoint(endpoint_id text, valid_from timestamp with time zone, collector_id text, host text, port integer, framing registry.framing, polled_by_other_system boolean, timeout_ms integer, max_timeouts integer, retries integer, busy_backoff_ms integer, reconnect_backoff_min_ms integer, reconnect_backoff_max_ms integer, interval_ms integer, retry_ms integer, copy boolean, trailing_crc boolean) IS 'An endpoint''s whole state from valid_from: readdress it, move it to another collector, change how it is polled, switch copying on or off, mark a gateway that appends the RTU CRC, or correct an earlier row. interval_ms divides a day.';
 
 -- contract: central/test/registry.sql
 CREATE FUNCTION admin.change_meter(serial text, valid_from timestamp with time zone, endpoint_id text, unit_id integer) RETURNS bigint
@@ -2998,12 +3260,13 @@ END
 $$;
 
 -- Load one profile file's version into the catalog, as the owner: its
--- registers, and its stored quantities where it has a stored section. A
--- version already loaded is left as it is when the file names the same
--- registers and stored quantities with the same decode, table, address or
--- parameter, unit and kind, and refused (22023) otherwise. A stored section
--- must list a quantity in each store it names. Returns 'new' or 'already
--- loaded'. Run by bin/load-profiles.
+-- registers, its identity reads, and its stored quantities where it has a
+-- stored section. A version already loaded is left as it is when the file
+-- names the same registers, identity reads and stored quantities with the
+-- same decode, table, address or parameter, unit and kind, and refused
+-- (22023) otherwise; one loaded without its identity gets it. A stored
+-- section must list a quantity in each store it names. Returns 'new' or
+-- 'already loaded'. Run by bin/load-profiles.
 -- contract: central/test/profiles.sql
 CREATE FUNCTION admin.load_profile(document jsonb) RETURNS text
     LANGUAGE plpgsql
@@ -3040,7 +3303,13 @@ BEGIN
     INSERT INTO store.profile_versions (profile, version) VALUES (p, v);
     INSERT INTO store.profile_registers SELECT * FROM store.profile_document_registers(document, v);
     INSERT INTO store.profile_stored SELECT * FROM store.profile_document_stored(document, v);
+    INSERT INTO store.profile_identity SELECT * FROM store.profile_document_identity(document, v);
     RETURN 'new';
+  END IF;
+
+  -- A version loaded before identity was kept gets its identity now.
+  IF NOT EXISTS (SELECT FROM store.profile_identity i WHERE i.profile = p AND i.version = v) THEN
+    INSERT INTO store.profile_identity SELECT * FROM store.profile_document_identity(document, v);
   END IF;
 
   WITH loading AS (
@@ -3051,6 +3320,10 @@ BEGIN
     SELECT * FROM store.profile_document_stored(document, v)
   ), loaded_stored AS (
     SELECT * FROM store.profile_stored s WHERE s.profile = p AND s.version = v
+  ), loading_identity AS (
+    SELECT * FROM store.profile_document_identity(document, v)
+  ), loaded_identity AS (
+    SELECT * FROM store.profile_identity i WHERE i.profile = p AND i.version = v
   )
   SELECT string_agg(DISTINCT d.key, ', ') INTO differing
   FROM ((SELECT coalesce(register_key, '(no key)') AS key
@@ -3061,7 +3334,12 @@ BEGIN
         (SELECT format('%s %s', store, coalesce(register_key, '(no key)'))
          FROM ((SELECT * FROM loading_stored EXCEPT ALL SELECT * FROM loaded_stored)
                UNION ALL
-               (SELECT * FROM loaded_stored EXCEPT ALL SELECT * FROM loading_stored)) s)) d;
+               (SELECT * FROM loaded_stored EXCEPT ALL SELECT * FROM loading_stored)) s)
+        UNION ALL
+        (SELECT format('identity %s', identity_check)
+         FROM ((SELECT * FROM loading_identity EXCEPT ALL SELECT * FROM loaded_identity)
+               UNION ALL
+               (SELECT * FROM loaded_identity EXCEPT ALL SELECT * FROM loading_identity)) i)) d;
   IF differing IS NOT NULL THEN
     RAISE SQLSTATE '22023' USING
       MESSAGE = format('profile %s version %s is already loaded with other registers: %s',
@@ -3072,10 +3350,59 @@ BEGIN
 END
 $$;
 
+-- Set a probed target's profile from its latest probe, as the operator:
+-- the one profile whose accept list holds the product code that probe read
+-- at that profile's address, from the probe's time, with the target's
+-- intervals kept. Refused (22023) when the target is not probed now, has no
+-- probe since its current version, or not exactly one profile accepts.
+--   SELECT admin.profile_target_from_probe(endpoint_id => 'ep_01', unit_id => 4);
+-- contract: central/test/health.sql
+CREATE FUNCTION admin.profile_target_from_probe(endpoint_id text, unit_id integer) RETURNS bigint
+    LANGUAGE plpgsql
+    AS $$
+#variable_conflict use_variable
+DECLARE
+  g record;
+  chosen record;
+  accepting integer;
+  seen text;
+BEGIN
+  SELECT h.*, lower(h.period) AS since INTO g FROM registry.target_history h
+  WHERE (h.endpoint_id, h.unit_id) = (endpoint_id, unit_id) AND h.period @> now();
+  IF NOT FOUND OR NOT EXISTS (SELECT FROM health.targets t
+                              WHERE (t.endpoint_id, t.unit_id) = (endpoint_id, unit_id)
+                                AND t.probed) THEN
+    RAISE SQLSTATE '22023' USING
+      MESSAGE = format('%s unit %s is not a probed target: in service, with no profile, '
+                       || 'on an endpoint in service that we poll', endpoint_id, unit_id);
+  END IF;
+  SELECT count(*) FILTER (WHERE i.accepted),
+         string_agg(format('%s: %s', i.profile, coalesce(i.product_code, 'no product code')),
+                    ', ' ORDER BY i.profile)
+    INTO accepting, seen
+  FROM health.target_identities i
+  WHERE (i.endpoint_id, i.unit_id) = (endpoint_id, unit_id) AND i.probed_at >= g.since;
+  IF seen IS NULL THEN
+    RAISE SQLSTATE '22023' USING
+      MESSAGE = format('%s unit %s has no probe since %s', endpoint_id, unit_id, g.since),
+      HINT = 'Its collector probes it daily; try again after the next probe.';
+  END IF;
+  IF accepting <> 1 THEN
+    RAISE SQLSTATE '22023' USING
+      MESSAGE = format('%s unit %s: %s profiles accept what its latest probe read (%s)',
+                       endpoint_id, unit_id, accepting, seen);
+  END IF;
+  SELECT i.* INTO chosen FROM health.target_identities i
+  WHERE (i.endpoint_id, i.unit_id) = (endpoint_id, unit_id) AND i.accepted;
+  RETURN admin.change_target(endpoint_id, unit_id, chosen.probed_at, chosen.profile,
+                             g.interval_ms, g.retry_ms);
+END
+$$;
+
 -- Register an endpoint and its first version. A new endpoint copies nothing
 -- unless copy says so.
 -- contract: central/test/registry.sql
-CREATE FUNCTION admin.register_endpoint(endpoint_id text, valid_from timestamp with time zone, collector_id text, host text, port integer, framing registry.framing, polled_by_other_system boolean, timeout_ms integer, max_timeouts integer, retries integer, busy_backoff_ms integer, reconnect_backoff_min_ms integer, reconnect_backoff_max_ms integer, interval_ms integer, retry_ms integer, copy boolean DEFAULT false) RETURNS bigint
+CREATE FUNCTION admin.register_endpoint(endpoint_id text, valid_from timestamp with time zone, collector_id text, host text, port integer, framing registry.framing, polled_by_other_system boolean, timeout_ms integer, max_timeouts integer, retries integer, busy_backoff_ms integer, reconnect_backoff_min_ms integer, reconnect_backoff_max_ms integer, interval_ms integer, retry_ms integer, copy boolean DEFAULT false, trailing_crc boolean DEFAULT false) RETURNS bigint
     LANGUAGE plpgsql
     AS $$
 BEGIN
@@ -3083,7 +3410,7 @@ BEGIN
   RETURN admin.change_endpoint(
     endpoint_id, valid_from, collector_id, host, port, framing, polled_by_other_system,
     timeout_ms, max_timeouts, retries, busy_backoff_ms, reconnect_backoff_min_ms,
-    reconnect_backoff_max_ms, interval_ms, retry_ms, copy);
+    reconnect_backoff_max_ms, interval_ms, retry_ms, copy, trailing_crc);
 END
 $$;
 
@@ -3093,6 +3420,7 @@ CREATE FUNCTION admin.register_meter(serial text, valid_from timestamp with time
     LANGUAGE plpgsql
     AS $$
 BEGIN
+  PERFORM registry.require_read(serial);
   INSERT INTO registry.meters (serial) VALUES (serial);
   RETURN admin.change_meter(serial, valid_from, endpoint_id, unit_id);
 END
@@ -3192,11 +3520,12 @@ BEGIN
   INSERT INTO registry.endpoint_versions
     (endpoint_id, valid_from, in_service, collector_id, host, port, framing,
      polled_by_other_system, timeout_ms, max_timeouts, retries, busy_backoff_ms,
-     reconnect_backoff_min_ms, reconnect_backoff_max_ms, interval_ms, retry_ms, copy)
+     reconnect_backoff_min_ms, reconnect_backoff_max_ms, interval_ms, retry_ms, copy,
+     trailing_crc)
   SELECT h.endpoint_id, valid_from, false, h.collector_id, h.host, h.port, h.framing,
          h.polled_by_other_system, h.timeout_ms, h.max_timeouts, h.retries, h.busy_backoff_ms,
          h.reconnect_backoff_min_ms, h.reconnect_backoff_max_ms, h.interval_ms, h.retry_ms,
-         h.copy
+         h.copy, h.trailing_crc
     FROM registry.endpoint_history h
    WHERE h.endpoint_id = endpoint_id AND h.period @> valid_from AND h.in_service
   RETURNING version_id INTO v;
@@ -3268,7 +3597,7 @@ COMMENT ON FUNCTION admin.set_copy_window(collector_id text, valid_from timestam
 -- Set every health threshold at once, as a new row; the newest row holds
 -- (health.thresholds). Returns its version_id.
 -- contract: central/test/health.sql
-CREATE FUNCTION admin.set_health_thresholds(collector_silent_after interval, meter_silent_intervals numeric, backlog_near_capacity numeric, lookback interval, endpoint_error_rate numeric, snapshot_missed_margin interval, history_behind_after interval, snapshot_behind_after_elite_500 interval, load_survey_behind_after_elite_440 interval, load_survey_behind_after_elite_500 interval, meter_clock_step_after interval, meter_clock_far_after interval, copy_failing_interval interval) RETURNS bigint
+CREATE FUNCTION admin.set_health_thresholds(collector_silent_after interval, meter_silent_intervals numeric, backlog_near_capacity numeric, lookback interval, endpoint_error_rate numeric, snapshot_missed_margin interval, history_behind_after interval, snapshot_behind_after_elite_500 interval, load_survey_behind_after_elite_440 interval, load_survey_behind_after_elite_500 interval, meter_clock_step_after interval, meter_clock_far_after interval, copy_failing_interval interval, endpoint_unreachable_share numeric) RETURNS bigint
     LANGUAGE sql
     AS $$
   INSERT INTO registry.health_thresholds
@@ -3276,18 +3605,19 @@ CREATE FUNCTION admin.set_health_thresholds(collector_silent_after interval, met
      endpoint_error_rate, snapshot_missed_margin, history_behind_after,
      snapshot_behind_after_elite_500, load_survey_behind_after_elite_440,
      load_survey_behind_after_elite_500, meter_clock_step_after, meter_clock_far_after,
-     copy_failing_interval)
+     copy_failing_interval, endpoint_unreachable_share)
   VALUES (collector_silent_after, meter_silent_intervals, backlog_near_capacity, lookback,
           endpoint_error_rate, snapshot_missed_margin, history_behind_after,
           snapshot_behind_after_elite_500, load_survey_behind_after_elite_440,
           load_survey_behind_after_elite_500, meter_clock_step_after, meter_clock_far_after,
-          copy_failing_interval)
+          copy_failing_interval, endpoint_unreachable_share)
   RETURNING version_id
 $$;
 
 -- The new meter may already be registered (a spare that was in service
--- elsewhere). It takes the old one's target, which keeps its profile: a new
--- meter of another model needs admin.change_target from the same time.
+-- elsewhere), and must have been read. It takes the old one's target, which
+-- keeps its profile: a new meter of another model needs admin.change_target
+-- from the same time.
 CREATE FUNCTION admin.swap_meter(old_serial text, new_serial text, swapped_at timestamp with time zone) RETURNS bigint
     LANGUAGE plpgsql
     AS $$
@@ -3300,6 +3630,7 @@ BEGIN
   IF was.serial IS NULL THEN
     RAISE EXCEPTION 'meter % is not in service at %', old_serial, swapped_at;
   END IF;
+  PERFORM registry.require_read(new_serial);
   PERFORM admin.retire_meter(old_serial, swapped_at);
   INSERT INTO registry.meters (serial) VALUES (new_serial) ON CONFLICT DO NOTHING;
   INSERT INTO registry.meter_swaps (old_serial, new_serial, swapped_at)
@@ -3374,6 +3705,9 @@ DECLARE
   meter_clocks_in integer;
   meter_clocks_new integer;
   meter_clocks_conflicting integer;
+  probes_in integer;
+  probes_new integer;
+  probes_conflicting integer;
   unknown_requests uuid[];
   fills jsonb;
 BEGIN
@@ -3384,6 +3718,7 @@ BEGIN
   PERFORM store.check_catalog(b);
   PERFORM store.check_copied_catalog(b);
   PERFORM store.check_latency(b);
+  PERFORM store.check_probe_catalog(b);
   id := (b ->> 'batch_id')::uuid;
   readings_in := jsonb_array_length(b -> 'readings');
   missed_in := jsonb_array_length(b -> 'missed_reads');
@@ -3392,6 +3727,7 @@ BEGIN
   latency_in := coalesce(jsonb_array_length(b -> 'latency'), 0);
   entries_in := coalesce(jsonb_array_length(b -> 'stored_entries'), 0);
   meter_clocks_in := coalesce(jsonb_array_length(b -> 'meter_clock_reads'), 0);
+  probes_in := coalesce(jsonb_array_length(b -> 'probe_reads'), 0);
 
   INSERT INTO store.batches
     (batch_id, collector_id, received_at, clock_source, clock_last_sync_at, readings, missed_reads)
@@ -3488,7 +3824,8 @@ BEGIN
   WITH inserted AS (
     INSERT INTO store.latency_days
       (endpoint_host, endpoint_port, unit_id, day, poller_started_at, buckets_version, retries,
-       timeouts, max_ms, buckets, late_data, late_exceptions, collector_id, batch_id)
+       timeouts, max_ms, buckets, late_data, late_exceptions, crc_trimmed, collector_id,
+       batch_id)
     SELECT l.*, caller, id FROM store.batch_latency_days(b) l
     ON CONFLICT (collector_id, endpoint_host, endpoint_port, unit_id, day, poller_started_at)
       DO NOTHING
@@ -3503,10 +3840,10 @@ BEGIN
     ON (s.collector_id, s.endpoint_host, s.endpoint_port, s.unit_id, s.day, s.poller_started_at)
        = (caller, l.endpoint_host, l.endpoint_port, l.unit_id, l.day, l.poller_started_at)
   WHERE (s.buckets_version, s.retries, s.timeouts, s.max_ms, s.buckets, s.late_data,
-         s.late_exceptions)
+         s.late_exceptions, s.crc_trimmed)
         IS DISTINCT FROM
         (l.buckets_version, l.retries, l.timeouts, l.max_ms, l.buckets, l.late_data,
-         l.late_exceptions);
+         l.late_exceptions, l.crc_trimmed);
 
   WITH inserted AS (
     INSERT INTO store.stored_entries
@@ -3562,6 +3899,25 @@ BEGIN
     ON CONFLICT DO NOTHING
   )
   SELECT count(*) INTO meter_clocks_conflicting FROM differing;
+
+  WITH inserted AS (
+    INSERT INTO store.probe_reads
+      (endpoint_host, endpoint_port, unit_id, probed_at, profile, profile_version,
+       identity_check, words, reason, exception_code, detail, collector_id, batch_id)
+    SELECT p.*, caller, id FROM store.batch_probe_reads(b) p
+    ON CONFLICT ON CONSTRAINT probe_reads_key DO NOTHING
+    RETURNING 1
+  )
+  SELECT count(*) INTO probes_new FROM inserted;
+
+  -- Counted, not kept, as firmware reads: no charge is computed from a probe.
+  SELECT count(*) INTO probes_conflicting
+  FROM store.batch_probe_reads(b) p
+  JOIN store.probe_reads s
+    USING (endpoint_host, endpoint_port, unit_id, probed_at, profile, identity_check)
+  WHERE s.collector_id = caller
+    AND (s.profile_version, s.words, s.reason, s.exception_code, s.detail)
+        IS DISTINCT FROM (p.profile_version, p.words, p.reason, p.exception_code, p.detail);
 
   unknown_requests := jobs.link_batch(b, caller, id);
   fills := jobs.link_fills(b, caller, id);
@@ -3628,6 +3984,11 @@ BEGIN
       'inserted', meter_clocks_new,
       'duplicate', meter_clocks_in - meter_clocks_new - meter_clocks_conflicting,
       'conflicting', meter_clocks_conflicting),
+    'probe_reads', jsonb_build_object(
+      'received', probes_in,
+      'inserted', probes_new,
+      'duplicate', probes_in - probes_new - probes_conflicting,
+      'conflicting', probes_conflicting),
     'fill_results', fills)
     || jsonb_strip_nulls(jsonb_build_object(
          'jobs', jobs.pending(caller),
@@ -3647,7 +4008,7 @@ CREATE VIEW health.thresholds AS
          endpoint_error_rate, snapshot_missed_margin, history_behind_after,
          snapshot_behind_after_elite_500, load_survey_behind_after_elite_440,
          load_survey_behind_after_elite_500, meter_clock_step_after, meter_clock_far_after,
-         copy_failing_interval
+         copy_failing_interval, endpoint_unreachable_share
   FROM registry.health_thresholds
   ORDER BY version_id DESC
   LIMIT 1;
@@ -3834,6 +4195,207 @@ CREATE VIEW health.copy_stores AS
 
 GRANT SELECT ON TABLE health.copy_stores TO monitor;
 
+-- Per registered endpoint, as registered now: the reads due at it within the
+-- lookback, counted at each address it had while in service, from when it
+-- had it. A read is a register: a reading, or a missed read. failed_reads
+-- leaves out decode and profile_mismatch, which are the meter's answer, not
+-- the read failing; error_rate is failed_reads over every read due, NULL when
+-- none was. erroring: in service, read by us, and error_rate at or above
+-- endpoint_error_rate.
+-- contract: central/test/endpoints.sql
+CREATE VIEW health.endpoints AS
+  WITH t AS (SELECT collector_silent_after, meter_silent_intervals, backlog_near_capacity, lookback, set_at, endpoint_error_rate FROM health.thresholds),
+  -- Each address an endpoint had while in service, over the part of the
+  -- lookback it had it.
+  periods AS (
+    SELECT h.endpoint_id, h.collector_id, h.host, h.port,
+           greatest(lower(h.period), now() - t.lookback) AS since, upper(h.period) AS until
+    FROM registry.endpoint_history h
+    CROSS JOIN t
+    WHERE h.in_service AND h.period && tstzrange(now() - t.lookback, now())
+  ),
+  readings AS (
+    SELECT p.endpoint_id, sum(r.n) AS n
+    FROM periods p
+    CROSS JOIN LATERAL (
+      SELECT count(*) AS n FROM store.readings r
+      WHERE (r.collector_id, r.endpoint_host, r.endpoint_port) = (p.collector_id, p.host, p.port)
+        AND r.read_at >= p.since AND (p.until IS NULL OR r.read_at < p.until)
+    ) r
+    GROUP BY p.endpoint_id
+  ),
+  missed AS (
+    SELECT p.endpoint_id, m.reason, sum(m.n) AS n
+    FROM periods p
+    CROSS JOIN LATERAL (
+      SELECT x.reason, count(*) AS n FROM store.missed_reads x
+      WHERE (x.collector_id, x.endpoint_host, x.endpoint_port) = (p.collector_id, p.host, p.port)
+        AND x.read_at >= p.since AND (p.until IS NULL OR x.read_at < p.until)
+      GROUP BY x.reason
+    ) m
+    GROUP BY p.endpoint_id, m.reason
+  ),
+  failures AS (
+    SELECT m.endpoint_id, sum(m.n) AS missed_reads,
+           coalesce(sum(m.n) FILTER (WHERE m.reason NOT IN ('decode', 'profile_mismatch')), 0)
+             AS failed_reads,
+           jsonb_object_agg(m.reason::text, m.n) AS missed_by_reason
+    FROM missed m
+    GROUP BY m.endpoint_id
+  ),
+  e AS MATERIALIZED (
+    SELECT e.endpoint_id, e.collector_id, e.host, e.port, e.in_service, e.polled_by_other_system,
+           coalesce(r.n, 0) AS readings, coalesce(f.missed_reads, 0) AS missed_reads,
+           coalesce(f.missed_by_reason, '{}') AS missed_by_reason,
+           coalesce(f.failed_reads, 0) AS failed_reads
+    FROM registry.endpoint_history e
+    LEFT JOIN readings r USING (endpoint_id)
+    LEFT JOIN failures f USING (endpoint_id)
+    WHERE e.period @> now()
+  )
+  SELECT e.endpoint_id, e.collector_id, e.host, e.port, e.in_service, e.polled_by_other_system,
+         e.readings, e.missed_reads, e.missed_by_reason, e.failed_reads,
+         round(e.failed_reads / nullif(e.readings + e.missed_reads, 0), 4) AS error_rate,
+         e.in_service AND NOT e.polled_by_other_system AND e.failed_reads > 0
+           AND e.failed_reads >= t.endpoint_error_rate * (e.readings + e.missed_reads) AS erroring
+  FROM e
+  CROSS JOIN t;
+
+GRANT SELECT ON TABLE health.endpoints TO monitor;
+
+-- Per registered target, as registered now: the meter placed there now, if
+-- any, and the last reading and last missed read at its unit, whatever serial
+-- they carry, at each address its endpoint had while in service. A target is
+-- silent when no reading came for meter_silent_intervals × its interval while
+-- it was expected to be read.
+-- contract: central/test/health.sql
+CREATE VIEW health.targets AS
+  WITH t AS (SELECT collector_silent_after, meter_silent_intervals, backlog_near_capacity, lookback, set_at, endpoint_error_rate, snapshot_missed_margin, history_behind_after, snapshot_behind_after_elite_500, load_survey_behind_after_elite_440, load_survey_behind_after_elite_500 FROM health.thresholds),
+  g AS (
+    SELECT g.endpoint_id, g.unit_id, g.in_service, g.profile, e.collector_id, e.host, e.port,
+           e.polled_by_other_system,
+           g.in_service AND e.in_service AND NOT e.polled_by_other_system
+             AND g.profile IS NOT NULL AS expected,
+           g.in_service AND e.in_service AND NOT e.polled_by_other_system
+             AND g.profile IS NULL AS probed,
+           coalesce(g.interval_ms, e.interval_ms) * interval '1 millisecond' AS expected_interval,
+           coalesce(
+             (SELECT max(upper(x.period)) FROM registry.target_history x
+              WHERE (x.endpoint_id, x.unit_id) = (g.endpoint_id, g.unit_id) AND NOT x.in_service
+                AND upper(x.period) <= now()),
+             (SELECT min(x.valid_from) FROM registry.target_versions x
+              WHERE (x.endpoint_id, x.unit_id) = (g.endpoint_id, g.unit_id)))
+             AS in_service_since,
+           (SELECT m.serial FROM registry.meter_history m
+            WHERE (m.endpoint_id, m.unit_id) = (g.endpoint_id, g.unit_id) AND m.in_service
+              AND m.period @> now()) AS serial
+    FROM registry.target_history g
+    JOIN registry.endpoint_history e ON e.endpoint_id = g.endpoint_id AND e.period @> now()
+    WHERE g.period @> now()
+  )
+  SELECT g.endpoint_id, g.unit_id, g.in_service, g.collector_id, g.host, g.port, g.profile,
+         g.serial, g.polled_by_other_system, g.expected, g.expected_interval, g.in_service_since,
+         l.reading_at AS last_reading_at, l.missed_at AS last_missed_read_at,
+         g.expected
+           AND greatest(l.reading_at, g.in_service_since)
+               < now() - t.meter_silent_intervals * g.expected_interval AS silent,
+         g.probed
+  FROM g
+  CROSS JOIN t
+  LEFT JOIN LATERAL (
+    -- Over every in-service period of the target's endpoint, at its address then.
+    SELECT max(r.read_at) AS reading_at, max(x.read_at) AS missed_at
+    FROM registry.endpoint_history a
+    CROSS JOIN LATERAL (
+      SELECT max(r.read_at) AS read_at FROM store.readings r
+      WHERE (r.collector_id, r.endpoint_host, r.endpoint_port, r.unit_id)
+            = (a.collector_id, a.host, a.port, g.unit_id)
+        AND r.read_at >= lower(a.period) AND (upper(a.period) IS NULL OR r.read_at < upper(a.period))
+    ) r
+    CROSS JOIN LATERAL (
+      SELECT max(x.read_at) AS read_at FROM store.missed_reads x
+      WHERE (x.collector_id, x.endpoint_host, x.endpoint_port, x.unit_id)
+            = (a.collector_id, a.host, a.port, g.unit_id)
+        AND x.read_at >= lower(a.period) AND (upper(a.period) IS NULL OR x.read_at < upper(a.period))
+    ) x
+    WHERE a.endpoint_id = g.endpoint_id AND a.in_service
+  ) l ON true;
+
+GRANT SELECT ON TABLE health.targets TO monitor;
+
+-- Per endpoint silent or erroring: whether it is silent (every expected unit
+-- silent, its collector not), erroring (in health.endpoints, and not silent),
+-- closing (its last missed read within the lookback found the connection
+-- closed before a byte, nothing read since), and unreachable (any of those
+-- but erroring alone, or erroring with at least endpoint_unreachable_share
+-- of its reads missed as unreachable), with what each is judged by. Every
+-- step is computed once: inlined, the planner joined targets to collectors
+-- row by row.
+-- contract: central/test/health.sql
+CREATE VIEW health.endpoint_reach AS
+  WITH collectors AS MATERIALIZED (SELECT collector_id, silent FROM health.collectors),
+  targets AS MATERIALIZED (
+    SELECT g.*, coalesce(g.last_reading_at >= g.in_service_since, false) AS was_read
+    FROM health.targets g
+  ),
+  silent AS MATERIALIZED (
+    SELECT g.endpoint_id, g.collector_id, g.host, g.port, count(*) AS units,
+           max(g.last_reading_at) FILTER (WHERE g.was_read) AS last_reading_at,
+           max(g.last_missed_read_at) AS last_missed_read_at,
+           min(g.expected_interval) AS expected_interval
+    FROM targets g
+    JOIN collectors c USING (collector_id)
+    WHERE g.expected AND NOT c.silent
+    GROUP BY g.endpoint_id, g.collector_id, g.host, g.port
+    HAVING bool_and(g.silent)
+  ),
+  erroring AS MATERIALIZED (
+    SELECT e.* FROM health.endpoints e
+    WHERE e.erroring AND NOT EXISTS (SELECT FROM silent s WHERE s.endpoint_id = e.endpoint_id)
+  ),
+  either AS MATERIALIZED (
+    SELECT endpoint_id, collector_id, host, port FROM silent
+    UNION ALL
+    SELECT endpoint_id, collector_id, host, port FROM erroring
+  ),
+  closing AS MATERIALIZED (
+    SELECT p.endpoint_id, m.read_at AS closed_at, r.read_at AS last_reading_at
+    FROM either p
+    CROSS JOIN health.thresholds t
+    CROSS JOIN LATERAL (
+      SELECT x.read_at, x.reason, x.detail FROM store.missed_reads x
+      WHERE (x.collector_id, x.endpoint_host, x.endpoint_port) = (p.collector_id, p.host, p.port)
+        AND x.read_at >= now() - t.lookback
+      ORDER BY x.read_at DESC
+      LIMIT 1
+    ) m
+    CROSS JOIN LATERAL (
+      SELECT max(x.read_at) AS read_at FROM store.readings x
+      WHERE (x.collector_id, x.endpoint_host, x.endpoint_port) = (p.collector_id, p.host, p.port)
+        AND x.read_at >= now() - t.lookback
+    ) r
+    WHERE m.reason = 'unreachable' AND m.detail = 'closed'
+      AND (r.read_at IS NULL OR r.read_at < m.read_at)
+  )
+  SELECT p.endpoint_id, p.collector_id, p.host, p.port,
+         s.endpoint_id IS NOT NULL AS silent, s.units, s.last_reading_at, s.last_missed_read_at,
+         s.expected_interval,
+         e.endpoint_id IS NOT NULL AS erroring, e.readings, e.missed_reads, e.failed_reads,
+         e.error_rate, e.missed_by_reason,
+         k.endpoint_id IS NOT NULL AS closing, k.closed_at,
+         k.last_reading_at AS closing_last_reading_at, t.lookback,
+         s.endpoint_id IS NOT NULL OR k.endpoint_id IS NOT NULL
+           OR coalesce(coalesce((e.missed_by_reason ->> 'unreachable')::numeric, 0)
+                       >= t.endpoint_unreachable_share * (e.readings + e.missed_reads), false)
+           AS unreachable
+  FROM either p
+  CROSS JOIN health.thresholds t
+  LEFT JOIN silent s ON s.endpoint_id = p.endpoint_id
+  LEFT JOIN erroring e ON e.endpoint_id = p.endpoint_id
+  LEFT JOIN closing k ON k.endpoint_id = p.endpoint_id;
+
+GRANT SELECT ON TABLE health.endpoint_reach TO monitor;
+
 -- A 440 keeps one daily snapshot, stamped at its midnight and replaced at
 -- the next, so a day whose snapshot was not copied is lost. Per copied 440
 -- whose meter is known, each meter day missed: its snapshot taken (by the
@@ -3878,13 +4440,11 @@ CREATE VIEW health.missed_snapshots AS
 
 GRANT SELECT ON TABLE health.missed_snapshots TO monitor;
 
--- Per copied target whose meter is known: the stores health.copy_stores
--- finds behind, the snapshot days health.missed_snapshots finds missed, and
--- how often it is polled. Polled slowly when its copies fail and it is
--- polled less often than copy_failing_interval.
+-- A copied meter, and whether its endpoint is unreachable in health.endpoint_reach.
 -- contract: central/test/health.sql
 CREATE VIEW health.copy_meters AS
   WITH t AS (SELECT collector_silent_after, meter_silent_intervals, backlog_near_capacity, lookback, set_at, endpoint_error_rate, snapshot_missed_margin, history_behind_after, snapshot_behind_after_elite_500, load_survey_behind_after_elite_440, load_survey_behind_after_elite_500, meter_clock_step_after, meter_clock_far_after, copy_failing_interval FROM health.thresholds),
+  unreachable AS MATERIALIZED (SELECT endpoint_id FROM health.endpoint_reach WHERE unreachable),
   behind AS (
     SELECT serial, endpoint_id, unit_id, array_agg(store ORDER BY store) AS stores
     FROM health.copy_stores WHERE behind
@@ -3909,7 +4469,9 @@ CREATE VIEW health.copy_meters AS
   )
   SELECT k.*, k.behind_stores IS NOT NULL OR k.missed_snapshot_days > 0 AS failing,
          (k.behind_stores IS NOT NULL OR k.missed_snapshot_days > 0)
-           AND k.expected_interval > t.copy_failing_interval AS polled_slowly
+           AND k.expected_interval > t.copy_failing_interval AS polled_slowly,
+         EXISTS (SELECT FROM unreachable u WHERE u.endpoint_id = k.endpoint_id)
+           AS endpoint_unreachable
   FROM k
   CROSS JOIN t;
 
@@ -3984,74 +4546,6 @@ CREATE VIEW health.endpoint_timeouts AS
        = (l.collector_id, l.host, l.port, l.day, l.buckets_version);
 
 GRANT SELECT ON TABLE health.endpoint_timeouts TO monitor;
-
--- Per registered endpoint, as registered now: the reads due at it within the
--- lookback, counted at each address it had while in service, from when it
--- had it. A read is a register: a reading, or a missed read. failed_reads
--- leaves out decode and profile_mismatch, which are the meter's answer, not
--- the read failing; error_rate is failed_reads over every read due, NULL when
--- none was. erroring: in service, read by us, and error_rate at or above
--- endpoint_error_rate.
--- contract: central/test/endpoints.sql
-CREATE VIEW health.endpoints AS
-  WITH t AS (SELECT collector_silent_after, meter_silent_intervals, backlog_near_capacity, lookback, set_at, endpoint_error_rate FROM health.thresholds),
-  -- Each address an endpoint had while in service, over the part of the
-  -- lookback it had it.
-  periods AS (
-    SELECT h.endpoint_id, h.collector_id, h.host, h.port,
-           greatest(lower(h.period), now() - t.lookback) AS since, upper(h.period) AS until
-    FROM registry.endpoint_history h
-    CROSS JOIN t
-    WHERE h.in_service AND h.period && tstzrange(now() - t.lookback, now())
-  ),
-  readings AS (
-    SELECT p.endpoint_id, sum(r.n) AS n
-    FROM periods p
-    CROSS JOIN LATERAL (
-      SELECT count(*) AS n FROM store.readings r
-      WHERE (r.collector_id, r.endpoint_host, r.endpoint_port) = (p.collector_id, p.host, p.port)
-        AND r.read_at >= p.since AND (p.until IS NULL OR r.read_at < p.until)
-    ) r
-    GROUP BY p.endpoint_id
-  ),
-  missed AS (
-    SELECT p.endpoint_id, m.reason, sum(m.n) AS n
-    FROM periods p
-    CROSS JOIN LATERAL (
-      SELECT x.reason, count(*) AS n FROM store.missed_reads x
-      WHERE (x.collector_id, x.endpoint_host, x.endpoint_port) = (p.collector_id, p.host, p.port)
-        AND x.read_at >= p.since AND (p.until IS NULL OR x.read_at < p.until)
-      GROUP BY x.reason
-    ) m
-    GROUP BY p.endpoint_id, m.reason
-  ),
-  failures AS (
-    SELECT m.endpoint_id, sum(m.n) AS missed_reads,
-           coalesce(sum(m.n) FILTER (WHERE m.reason NOT IN ('decode', 'profile_mismatch')), 0)
-             AS failed_reads,
-           jsonb_object_agg(m.reason::text, m.n) AS missed_by_reason
-    FROM missed m
-    GROUP BY m.endpoint_id
-  ),
-  e AS MATERIALIZED (
-    SELECT e.endpoint_id, e.collector_id, e.host, e.port, e.in_service, e.polled_by_other_system,
-           coalesce(r.n, 0) AS readings, coalesce(f.missed_reads, 0) AS missed_reads,
-           coalesce(f.missed_by_reason, '{}') AS missed_by_reason,
-           coalesce(f.failed_reads, 0) AS failed_reads
-    FROM registry.endpoint_history e
-    LEFT JOIN readings r USING (endpoint_id)
-    LEFT JOIN failures f USING (endpoint_id)
-    WHERE e.period @> now()
-  )
-  SELECT e.endpoint_id, e.collector_id, e.host, e.port, e.in_service, e.polled_by_other_system,
-         e.readings, e.missed_reads, e.missed_by_reason, e.failed_reads,
-         round(e.failed_reads / nullif(e.readings + e.missed_reads, 0), 4) AS error_rate,
-         e.in_service AND NOT e.polled_by_other_system AND e.failed_reads > 0
-           AND e.failed_reads >= t.endpoint_error_rate * (e.readings + e.missed_reads) AS erroring
-  FROM e
-  CROSS JOIN t;
-
-GRANT SELECT ON TABLE health.endpoints TO monitor;
 
 -- The drops among readings in batches that arrived within the lookback:
 -- each such reading against the one before it, and the reading after it
@@ -4181,7 +4675,7 @@ GRANT SELECT ON TABLE health.meter_clock_steps TO monitor;
 -- contract: central/test/health.sql
 CREATE VIEW health.meter_clocks AS
   WITH t AS (SELECT collector_silent_after, meter_silent_intervals, backlog_near_capacity, lookback, set_at, endpoint_error_rate, snapshot_missed_margin, history_behind_after, snapshot_behind_after_elite_500, load_survey_behind_after_elite_440, load_survey_behind_after_elite_500, meter_clock_step_after, meter_clock_far_after, copy_failing_interval FROM health.thresholds),
-  e AS MATERIALIZED (SELECT * FROM registry.endpoint_history WHERE period @> now()),
+  e AS MATERIALIZED (SELECT endpoint_id, valid_from, valid_to, period, in_service, collector_id, host, port, framing, polled_by_other_system, timeout_ms, max_timeouts, retries, busy_backoff_ms, reconnect_backoff_min_ms, reconnect_backoff_max_ms, interval_ms, version_id, recorded_at, copy, retry_ms FROM registry.endpoint_history WHERE period @> now()),
   k AS MATERIALIZED (
     SELECT g.endpoint_id, g.unit_id, e.collector_id, e.host, e.port, l.serial,
            l.collector_at AS read_at, l.meter_offset
@@ -4407,61 +4901,237 @@ CREATE VIEW health.place_serials AS
 
 GRANT SELECT ON TABLE health.place_serials TO monitor;
 
--- Per registered target, as registered now: the meter placed there now, if
--- any, and the last reading and last missed read at its unit, whatever serial
--- they carry, at each address its endpoint had while in service. A target is
--- silent when no reading came for meter_silent_intervals × its interval while
--- it was expected to be read.
+-- Per probed target, its latest probe at its endpoint's address now, per
+-- profile the probe tried: the product code and serial as text, whether
+-- that profile accepts the code, whether the unit answered (words, or an
+-- exception other than the gateway's 0A and 0B), and each read as it came.
+-- Text is read as the collector reads it (Alavi.Profile.Text): the words'
+-- bytes without trailing NULs, then without surrounding ASCII whitespace,
+-- if what is left is non-empty printable ASCII; else NULL.
 -- contract: central/test/health.sql
-CREATE VIEW health.targets AS
-  WITH t AS (SELECT collector_silent_after, meter_silent_intervals, backlog_near_capacity, lookback, set_at, endpoint_error_rate, snapshot_missed_margin, history_behind_after, snapshot_behind_after_elite_500, load_survey_behind_after_elite_440, load_survey_behind_after_elite_500 FROM health.thresholds),
-  g AS (
-    SELECT g.endpoint_id, g.unit_id, g.in_service, g.profile, e.collector_id, e.host, e.port,
-           e.polled_by_other_system,
-           g.in_service AND e.in_service AND NOT e.polled_by_other_system AS expected,
-           coalesce(g.interval_ms, e.interval_ms) * interval '1 millisecond' AS expected_interval,
-           coalesce(
-             (SELECT max(upper(x.period)) FROM registry.target_history x
-              WHERE (x.endpoint_id, x.unit_id) = (g.endpoint_id, g.unit_id) AND NOT x.in_service
-                AND upper(x.period) <= now()),
-             (SELECT min(x.valid_from) FROM registry.target_versions x
-              WHERE (x.endpoint_id, x.unit_id) = (g.endpoint_id, g.unit_id)))
-             AS in_service_since,
-           (SELECT m.serial FROM registry.meter_history m
-            WHERE (m.endpoint_id, m.unit_id) = (g.endpoint_id, g.unit_id) AND m.in_service
-              AND m.period @> now()) AS serial
-    FROM registry.target_history g
-    JOIN registry.endpoint_history e ON e.endpoint_id = g.endpoint_id AND e.period @> now()
-    WHERE g.period @> now()
+CREATE VIEW health.target_identities AS
+  WITH g AS (
+    SELECT g.endpoint_id, g.unit_id, g.collector_id, g.host, g.port,
+           (SELECT max(p.probed_at) FROM store.probe_reads p
+            WHERE (p.collector_id, p.endpoint_host, p.endpoint_port, p.unit_id)
+                  = (g.collector_id, g.host, g.port, g.unit_id)) AS probed_at
+    FROM health.targets g
+    WHERE g.probed
+  ), r AS (
+    SELECT g.endpoint_id, g.unit_id, g.collector_id, g.host, g.port, g.probed_at, p.profile,
+           p.profile_version,
+           max(x.text) FILTER (WHERE p.identity_check = 'product_code') AS product_code,
+           max(x.text) FILTER (WHERE p.identity_check = 'serial') AS serial,
+           bool_or(p.words IS NOT NULL
+                   OR (p.reason = 'exception' AND p.exception_code NOT IN (10, 11))) AS answered,
+           jsonb_object_agg(p.identity_check::text,
+             CASE WHEN p.words IS NOT NULL THEN to_jsonb(p.words)
+                  ELSE jsonb_strip_nulls(jsonb_build_object(
+                         'reason', p.reason, 'exception_code', p.exception_code,
+                         'detail', p.detail)) END) AS reads
+    FROM g
+    JOIN store.probe_reads p
+      ON (p.collector_id, p.endpoint_host, p.endpoint_port, p.unit_id, p.probed_at)
+         = (g.collector_id, g.host, g.port, g.unit_id, g.probed_at)
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN encode(t, 'hex') ~ '^(2[0-9a-f]|[3-6][0-9a-f]|7[0-9a-e])+$'
+                  THEN convert_from(t, 'UTF8') END
+      FROM (SELECT btrim(rtrim(decode(string_agg(lpad(to_hex(w), 4, '0'), '' ORDER BY n), 'hex'),
+                               '\x00'::bytea),
+                         '\x090a0b0c0d20'::bytea) AS t
+            FROM unnest(p.words) WITH ORDINALITY u(w, n)) b
+    ) x(text)
+    GROUP BY g.endpoint_id, g.unit_id, g.collector_id, g.host, g.port, g.probed_at, p.profile,
+             p.profile_version
   )
-  SELECT g.endpoint_id, g.unit_id, g.in_service, g.collector_id, g.host, g.port, g.profile,
-         g.serial, g.polled_by_other_system, g.expected, g.expected_interval, g.in_service_since,
-         l.reading_at AS last_reading_at, l.missed_at AS last_missed_read_at,
-         g.expected
-           AND greatest(l.reading_at, g.in_service_since)
-               < now() - t.meter_silent_intervals * g.expected_interval AS silent
-  FROM g
-  CROSS JOIN t
-  LEFT JOIN LATERAL (
-    -- Over every in-service period of the target's endpoint, at its address then.
-    SELECT max(r.read_at) AS reading_at, max(x.read_at) AS missed_at
-    FROM registry.endpoint_history a
-    CROSS JOIN LATERAL (
-      SELECT max(r.read_at) AS read_at FROM store.readings r
-      WHERE (r.collector_id, r.endpoint_host, r.endpoint_port, r.unit_id)
-            = (a.collector_id, a.host, a.port, g.unit_id)
-        AND r.read_at >= lower(a.period) AND (upper(a.period) IS NULL OR r.read_at < upper(a.period))
-    ) r
-    CROSS JOIN LATERAL (
-      SELECT max(x.read_at) AS read_at FROM store.missed_reads x
-      WHERE (x.collector_id, x.endpoint_host, x.endpoint_port, x.unit_id)
-            = (a.collector_id, a.host, a.port, g.unit_id)
-        AND x.read_at >= lower(a.period) AND (upper(a.period) IS NULL OR x.read_at < upper(a.period))
-    ) x
-    WHERE a.endpoint_id = g.endpoint_id AND a.in_service
-  ) l ON true;
+  SELECT r.endpoint_id, r.unit_id, r.collector_id, r.host, r.port, r.probed_at, r.profile,
+         r.profile_version, r.product_code, r.serial,
+         coalesce(r.product_code = ANY (c.accept), false) AS accepted, r.answered, r.reads
+  FROM r
+  JOIN store.profile_identity c
+    ON (c.profile, c.version, c.identity_check) = (r.profile, r.profile_version, 'product_code');
 
-GRANT SELECT ON TABLE health.targets TO monitor;
+GRANT SELECT ON TABLE health.target_identities TO monitor;
+
+-- Per probed target, the verdict of its latest probe: identified (a profile
+-- accepts the product code read), unsupported (a product code read, none
+-- accepted), unidentified (an answer, no product code), unanswered, or NULL
+-- before its first probe; and a detail for people, its text cut to 100
+-- characters with control characters as ?.
+-- contract: central/test/health.sql
+CREATE VIEW health.probed_targets AS
+  SELECT g.endpoint_id, g.unit_id, g.collector_id, g.host, g.port, g.in_service_since,
+         max(i.probed_at) AS probed_at,
+         CASE WHEN max(i.probed_at) IS NULL THEN NULL
+              WHEN bool_or(i.accepted) THEN 'identified'
+              WHEN bool_or(i.product_code IS NOT NULL) THEN 'unsupported'
+              WHEN bool_or(i.answered) THEN 'unidentified'
+              ELSE 'unanswered' END AS verdict,
+         CASE WHEN max(i.probed_at) IS NULL THEN 'no probe since it came into service'
+              ELSE format('probed at %s: %s', max(i.probed_at),
+                          string_agg(format('%s %s', i.profile,
+                                            CASE WHEN i.product_code IS NOT NULL
+                                                 THEN format('product code %s%s, serial %s',
+                                                             i.product_code,
+                                                             CASE WHEN i.accepted THEN ' (accepted)'
+                                                                  ELSE ' (not accepted)' END,
+                                                             coalesce(i.serial, 'none'))
+                                                 ELSE regexp_replace(left(i.reads::text, 100),
+                                                                     '[[:cntrl:]]', '?', 'g') END),
+                                     '; ' ORDER BY i.profile)) END AS detail
+  FROM health.targets g
+  LEFT JOIN health.target_identities i USING (endpoint_id, unit_id)
+  WHERE g.probed
+  GROUP BY g.endpoint_id, g.unit_id, g.collector_id, g.host, g.port, g.in_service_since;
+
+GRANT SELECT ON TABLE health.probed_targets TO monitor;
+
+-- One row per kind health.problems can raise: the one place a kind's meaning
+-- lives, written for an operator, so that a reader shows these words rather
+-- than its own copy. Literal rows, not a table, so the wording changes only
+-- by a migration from the repo and no role may write it. level says what a
+-- problem's subject names: collector, endpoint, target (an endpoint's unit),
+-- meter (a serial), meter_store (a serial and one of its stores) or place
+-- (an address as read, with its collector). meaning and action are generic:
+-- what is wrong and what to do, never a site's addresses.
+-- contract: central/test/lib/problems.sql (every kind a test raises has a
+--   row, at its level), central/test/grants.sql
+CREATE VIEW health.problem_kinds AS
+  SELECT k.kind, k.level, k.meaning, k.action
+  FROM (VALUES
+    ('collector_silent', 'collector',
+     'The collector has not uploaded for longer than expected.',
+     'Check that the collector''s computer is on, the collector is running and the site''s '
+     || 'internet connection works. It keeps its readings while offline and sends them when '
+     || 'it reconnects.'),
+    ('backlog_near_capacity', 'collector',
+     'The collector''s buffer of readings not yet uploaded is nearly full. Once it is full, '
+     || 'new readings are lost.',
+     'Restore the collector''s uploads (its internet connection, the store''s address, its '
+     || 'token) before the buffer fills.'),
+    ('backlog_refused', 'collector',
+     'The collector''s buffer was full and it has refused readings since it started: those '
+     || 'readings are lost.',
+     'Restore its uploads so the buffer drains, and report the loss. The count clears when '
+     || 'the collector restarts.'),
+    ('backlog_discarded', 'collector',
+     'Part of the collector''s buffer could not be read back and was set aside as discarded '
+     || 'files: the readings in it have not been uploaded.',
+     'Report it to the developers, with the discarded files from the collector''s buffer '
+     || 'directory. Do not delete them.'),
+    ('backlog_quarantined', 'collector',
+     'The store refused batches from the collector, which set them aside in quarantine and '
+     || 'will not send them again: their readings have not been stored.',
+     'Report it to the developers, with the collector''s log and its quarantine directory. '
+     || 'Do not delete them.'),
+    ('config_refused', 'collector',
+     'The collector refused the configuration the store serves it and keeps polling with the '
+     || 'one it had.',
+     'Read the reason in the detail and correct the configuration in the registry.'),
+    ('clock_unchecked', 'collector',
+     'The collector has not checked its clock against a time server recently, so the times '
+     || 'of its readings are not confirmed. Reading goes on.',
+     'Check that the collector can reach its time server (NTP, UDP port 123) through the '
+     || 'site''s network.'),
+    ('endpoint_silent', 'endpoint',
+     'No meter behind this gateway has been read for several of its intervals.',
+     'Check the gateway''s power and network link, then the wiring from it to its meters.'),
+    ('endpoint_never_read', 'endpoint',
+     'No meter behind this gateway has been read since it came into service.',
+     'Check the gateway''s address and port in the registry, its power and network link, and '
+     || 'its serial settings.'),
+    ('endpoint_trailing_crc', 'endpoint',
+     'The gateway appends the reply''s RTU CRC inside its Modbus TCP replies, which no '
+     || 'Modbus TCP client expects. The collector is set to take such replies without it.',
+     'Check the gateway''s Modbus TCP / RTU mode at its panel, then clear the mark in the '
+     || 'registry (trailing_crc) once its replies are plain.'),
+    ('endpoint_closes_connections', 'endpoint',
+     'The gateway accepts the collector''s connection and closes it before answering, as a '
+     || 'gateway does when another client holds its one connection.',
+     'Find what else connects to the gateway. The collector cannot read it while another '
+     || 'client holds the connection.'),
+    ('endpoint_errors', 'endpoint',
+     'Many reads at this gateway fail, though others succeed.',
+     'Check the wiring, termination and length of the chain behind the gateway. The detail '
+     || 'counts the failed reads by reason.'),
+    ('target_silent', 'target',
+     'The meter at this address on the chain has not answered for several of its intervals.',
+     'Check the meter there: its power, its wiring to the chain and its unit ID.'),
+    ('target_never_read', 'target',
+     'Nothing has answered at this address on the chain since it came into service.',
+     'Check that a meter is installed there, that its unit ID is this one, and that its '
+     || 'serial settings match the chain''s.'),
+    ('target_identified', 'target',
+     'The device at this address has no profile yet, and the product code it reported is one '
+     || 'a profile reads.',
+     'Set its profile from its probe with admin.profile_target_from_probe, after checking the '
+     || 'product code and serial in the detail against the meter.'),
+    ('target_unsupported', 'target',
+     'The device at this address reported a product code that no profile reads, so it is not '
+     || 'polled.',
+     'Look the product code up. A model that keeps import and export apart may get a profile; '
+     || 'until then nothing is read from it.'),
+    ('target_unidentified', 'target',
+     'The device at this address answers, but not with a product code at any address a '
+     || 'profile names, so it is not polled.',
+     'Find out what device is installed there. The detail says what it answered to each '
+     || 'identity read.'),
+    ('meter_silent', 'meter',
+     'The meter''s address answers, but no reading has carried this meter''s serial number for '
+     || 'several of its intervals: another meter may answer there now.',
+     'Check which meter is installed at the address, and record any replacement in the '
+     || 'registry.'),
+    ('meter_never_read', 'meter',
+     'The meter''s address answers, but no reading has carried this meter''s serial number '
+     || 'since it was placed there.',
+     'Check which meter is installed at the address, and correct the registry.'),
+    ('unregistered_serial', 'meter',
+     'Readings carry a serial number the registry does not hold.',
+     'Register the meter at the place it is read.'),
+    ('misplaced_serial', 'meter',
+     'A registered meter is read somewhere other than where the registry places it.',
+     'Check where the meter is installed and correct the registry.'),
+    ('serial_at_several_places', 'meter',
+     'A serial number the registry does not hold is read at more than one place: two meters '
+     || 'reporting one serial, one meter reachable two ways, or a meter that moved.',
+     'Check the meters at the places in the detail, and register each where it is.'),
+    ('firmware_changed', 'meter',
+     'The meter reports different software or firmware than it did before.',
+     'Confirm the change was meant: an upgrade, or a replaced meter. A meter with new '
+     || 'firmware may need its readings checked before they are billed.'),
+    ('energy_backwards', 'meter',
+     'An energy register read lower than an earlier reading of it. Cumulative energy should '
+     || 'never fall.',
+     'Check for a reset, a replaced meter or a clock fault before these readings are billed. '
+     || 'The detail says whether the collector''s clock was checked at each reading.'),
+    ('snapshot_missed', 'meter',
+     'A daily snapshot was replaced on the meter before the collector copied it: that day''s '
+     || 'snapshot is lost.',
+     'Check why the meter was not copied in time: the collector or the chain down, or the '
+     || 'meter polled too slowly.'),
+    ('meter_clock_step', 'meter',
+     'The meter''s clock jumped between two reads.',
+     'Check whether someone set the meter''s clock. Entries the meter stored around the step '
+     || 'are dated by it.'),
+    ('meter_clock_far', 'meter',
+     'The meter''s clock is far from those of the other meters on the same collector.',
+     'Have the meter''s clock set at the next visit. The entries it stores are dated by it.'),
+    ('copy_failing_polled_slowly', 'meter',
+     'The entries the meter stores are falling behind or being missed, and it is polled less '
+     || 'often than copying them needs.',
+     'Shorten the meter''s polling interval in the registry.'),
+    ('copy_behind', 'meter_store',
+     'The newest entry copied from this store of the meter is older than expected.',
+     'Check that the meter is being read and copied. The meter overwrites its oldest entries, '
+     || 'and an entry overwritten before it is copied is lost.'),
+    ('several_serials_at_place', 'place',
+     'Readings at one address carry more than one serial number: a meter replaced, or two '
+     || 'meters answering at one address.',
+     'Check the meters there. Record a replacement in the registry, and give one of two '
+     || 'meters sharing a unit ID a new one.')
+  ) AS k (kind, level, meaning, action);
+
+GRANT SELECT ON TABLE health.problem_kinds TO monitor;
 
 -- Serials not in the registry, per place (collector, host, port, unit) read
 -- within the lookback. While no serial is registered, as in the first poll of
@@ -4513,43 +5183,31 @@ CREATE VIEW health.problems AS
     SELECT g.*, coalesce(g.last_reading_at >= g.in_service_since, false) AS was_read
     FROM health.targets g
   ),
-  silent_endpoints AS MATERIALIZED (
-    SELECT g.endpoint_id, g.collector_id, g.host, g.port, count(*) AS units,
-           max(g.last_reading_at) FILTER (WHERE g.was_read) AS last_reading_at,
-           max(g.last_missed_read_at) AS last_missed_read_at,
-           min(g.expected_interval) AS expected_interval
-    FROM targets g
-    JOIN collectors c USING (collector_id)
-    WHERE g.expected AND NOT c.silent
-    GROUP BY g.endpoint_id, g.collector_id, g.host, g.port
-    HAVING bool_and(g.silent)
+  reach AS MATERIALIZED (SELECT * FROM health.endpoint_reach),
+  silent_endpoints AS (
+    SELECT endpoint_id, collector_id, host, port, units, last_reading_at, last_missed_read_at,
+           expected_interval
+    FROM reach WHERE silent
   ),
-  erroring_endpoints AS MATERIALIZED (
-    SELECT e.* FROM health.endpoints e
-    WHERE e.erroring
-      AND NOT EXISTS (SELECT FROM silent_endpoints s WHERE s.endpoint_id = e.endpoint_id)
+  erroring_endpoints AS (
+    SELECT endpoint_id, collector_id, host, port, readings, missed_reads, failed_reads, error_rate,
+           missed_by_reason
+    FROM reach WHERE erroring
   ),
-  closing AS MATERIALIZED (
-    SELECT p.endpoint_id, p.collector_id, p.host, p.port, m.read_at AS closed_at,
-           r.read_at AS last_reading_at, t.lookback
-    FROM (SELECT endpoint_id, collector_id, host, port FROM silent_endpoints
-          UNION ALL
-          SELECT endpoint_id, collector_id, host, port FROM erroring_endpoints) p
-    CROSS JOIN health.thresholds t
-    CROSS JOIN LATERAL (
-      SELECT x.read_at, x.reason, x.detail FROM store.missed_reads x
-      WHERE (x.collector_id, x.endpoint_host, x.endpoint_port) = (p.collector_id, p.host, p.port)
-        AND x.read_at >= now() - t.lookback
-      ORDER BY x.read_at DESC
-      LIMIT 1
-    ) m
-    CROSS JOIN LATERAL (
-      SELECT max(x.read_at) AS read_at FROM store.readings x
-      WHERE (x.collector_id, x.endpoint_host, x.endpoint_port) = (p.collector_id, p.host, p.port)
-        AND x.read_at >= now() - t.lookback
-    ) r
-    WHERE m.reason = 'unreachable' AND m.detail = 'closed'
-      AND (r.read_at IS NULL OR r.read_at < m.read_at)
+  closing AS (
+    SELECT endpoint_id, collector_id, host, port, closed_at,
+           closing_last_reading_at AS last_reading_at, lookback
+    FROM reach WHERE closing
+  ),
+  unreachable AS (SELECT endpoint_id FROM reach WHERE unreachable),
+  behind_unreachable AS MATERIALIZED (
+    SELECT m.endpoint_id,
+           format('; copies failing at %s of its meters, snapshot days missed: %s',
+                  count(*), sum(m.missed_snapshot_days)) AS note
+    FROM health.copy_meters m
+    JOIN unreachable u USING (endpoint_id)
+    WHERE m.failing
+    GROUP BY m.endpoint_id
   )
   SELECT 'collector_silent' AS kind, c.collector_id AS subject,
          c.collector_id, NULL::text AS endpoint_id, NULL::text AS host, NULL::integer AS port,
@@ -4601,17 +5259,55 @@ CREATE VIEW health.problems AS
                               ELSE 'they came into service' END),
                 e.expected_interval,
                 coalesce('last missed read ' || e.last_missed_read_at, 'no missed read'),
-                e.host, e.port, e.collector_id)
+                e.host, e.port, e.collector_id) || coalesce(b.note, '')
   FROM silent_endpoints e
+  LEFT JOIN behind_unreachable b USING (endpoint_id)
   WHERE NOT EXISTS (SELECT FROM closing k WHERE k.endpoint_id = e.endpoint_id)
+  UNION ALL
+  SELECT 'endpoint_trailing_crc', e.endpoint_id, e.collector_id, e.endpoint_id, e.host, e.port,
+         NULL, NULL,
+         format('appends the reply''s RTU CRC inside the Modbus TCP frame, marked so since %s; '
+                || 'the collector takes such replies without it%s; at %s:%s via %s',
+                m.since,
+                CASE WHEN t.last_day IS NULL AND t.first_day IS NULL
+                     THEN ', and has not counted them since'
+                     WHEN t.last_day IS NULL
+                     THEN format(', and took none on any day its units answered since %s: '
+                                 || 'its replies may be plain now', t.first_day)
+                     ELSE format(', %s on %s, the last day it took one',
+                                 (SELECT sum(d.crc_trimmed) FROM store.latency_days d
+                                  WHERE (d.collector_id, d.endpoint_host, d.endpoint_port)
+                                        = (e.collector_id, e.host, e.port)
+                                    AND d.day = t.last_day),
+                                 t.last_day)
+                END,
+                e.host, e.port, e.collector_id)
+  FROM registry.endpoint_history e
+  CROSS JOIN LATERAL (
+    SELECT coalesce((SELECT max(x.valid_to) FROM registry.endpoint_history x
+                     WHERE x.endpoint_id = e.endpoint_id AND NOT x.trailing_crc
+                       AND x.valid_to <= now()),
+                    (SELECT min(x.valid_from) FROM registry.endpoint_history x
+                     WHERE x.endpoint_id = e.endpoint_id)) AS since
+  ) m
+  CROSS JOIN LATERAL (
+    SELECT min(d.day) FILTER (WHERE (SELECT sum(n) FROM unnest(d.buckets) n) > 0) AS first_day,
+           max(d.day) FILTER (WHERE d.crc_trimmed > 0) AS last_day
+    FROM store.latency_days d
+    WHERE (d.collector_id, d.endpoint_host, d.endpoint_port) = (e.collector_id, e.host, e.port)
+      AND d.day >= (m.since AT TIME ZONE 'UTC')::date
+      AND d.crc_trimmed IS NOT NULL
+  ) t
+  WHERE e.in_service AND e.trailing_crc AND e.period @> now()
   UNION ALL
   SELECT 'endpoint_closes_connections', e.endpoint_id, e.collector_id, e.endpoint_id, e.host,
          e.port, NULL, NULL,
          format('took the last connection and closed it before sending a byte, at %s; '
                 || 'no reading %s; at %s:%s via %s',
                 e.closed_at, coalesce('since ' || e.last_reading_at, 'within ' || e.lookback),
-                e.host, e.port, e.collector_id)
+                e.host, e.port, e.collector_id) || coalesce(b.note, '')
   FROM closing e
+  LEFT JOIN behind_unreachable b USING (endpoint_id)
   UNION ALL
   SELECT CASE WHEN g.was_read THEN 'target_silent' ELSE 'target_never_read' END,
          format('%s unit %s', g.endpoint_id, g.unit_id),
@@ -4626,7 +5322,21 @@ CREATE VIEW health.problems AS
   FROM targets g
   JOIN collectors c USING (collector_id)
   WHERE g.silent AND NOT c.silent
-    AND NOT EXISTS (SELECT FROM silent_endpoints e WHERE e.endpoint_id = g.endpoint_id)
+    AND NOT EXISTS (SELECT FROM unreachable e WHERE e.endpoint_id = g.endpoint_id)
+  UNION ALL
+  SELECT CASE p.verdict WHEN 'identified' THEN 'target_identified'
+                        WHEN 'unsupported' THEN 'target_unsupported'
+                        WHEN 'unidentified' THEN 'target_unidentified'
+                        ELSE 'target_never_read' END,
+         format('%s unit %s', p.endpoint_id, p.unit_id),
+         p.collector_id, p.endpoint_id, p.host, p.port, p.unit_id, NULL,
+         format('%s; at %s:%s unit %s via %s, no profile', p.detail, p.host, p.port, p.unit_id,
+                p.collector_id) COLLATE "default"
+  FROM health.probed_targets p
+  JOIN collectors c USING (collector_id)
+  WHERE NOT c.silent
+    AND NOT EXISTS (SELECT FROM unreachable e WHERE e.endpoint_id = p.endpoint_id)
+    AND (p.verdict IS NOT NULL OR p.in_service_since < now() - interval '1 day')
   UNION ALL
   SELECT CASE WHEN m.last_reading_at >= m.in_service_since THEN 'meter_silent'
               ELSE 'meter_never_read' END,
@@ -4639,14 +5349,16 @@ CREATE VIEW health.problems AS
   JOIN collectors c USING (collector_id)
   JOIN targets g USING (endpoint_id, unit_id)
   WHERE m.silent AND NOT c.silent AND NOT g.silent
+    AND NOT EXISTS (SELECT FROM unreachable u WHERE u.endpoint_id = m.endpoint_id)
   UNION ALL
   SELECT 'endpoint_errors', e.endpoint_id, e.collector_id, e.endpoint_id, e.host, e.port, NULL,
          NULL,
          format('%s of %s reads failed (%s%%) within %s, missed by reason %s, at %s:%s via %s',
                 e.failed_reads, e.readings + e.missed_reads, round(e.error_rate * 100, 2),
-                t.lookback, e.missed_by_reason, e.host, e.port, e.collector_id)
+                t.lookback, e.missed_by_reason, e.host, e.port, e.collector_id) || coalesce(b.note, '')
   FROM erroring_endpoints e
   CROSS JOIN health.thresholds t
+  LEFT JOIN behind_unreachable b USING (endpoint_id)
   WHERE NOT EXISTS (SELECT FROM closing k WHERE k.endpoint_id = e.endpoint_id)
   UNION ALL
   SELECT 'unregistered_serial', u.serial, NULL, NULL, NULL, NULL, NULL, u.serial,
@@ -4715,6 +5427,7 @@ CREATE VIEW health.problems AS
                 string_agg(m.meter_day::text, ', ' ORDER BY m.meter_day), m.meter_offset,
                 m.clock_read_at, m.host, m.port, m.unit_id, m.collector_id)
   FROM health.missed_snapshots m
+  WHERE NOT EXISTS (SELECT FROM unreachable u WHERE u.endpoint_id = m.endpoint_id)
   GROUP BY m.serial, m.meter_offset, m.clock_read_at, m.endpoint_id, m.host, m.port, m.unit_id,
            m.collector_id
   UNION ALL
@@ -4726,6 +5439,7 @@ CREATE VIEW health.problems AS
                 s.meter_at_upload, s.host, s.port, s.unit_id, s.collector_id, s.profile)
   FROM health.copy_stores s
   WHERE s.behind
+    AND NOT EXISTS (SELECT FROM unreachable u WHERE u.endpoint_id = s.endpoint_id)
   UNION ALL
   SELECT 'meter_clock_step', s.serial, NULL, NULL, NULL, NULL, NULL, s.serial,
          string_agg(format('clock moved %s between %s and %s (%s to %s from UTC), at %s:%s unit %s '
@@ -4756,7 +5470,8 @@ CREATE VIEW health.problems AS
                 m.collector_id, m.profile)
   FROM health.copy_meters m
   CROSS JOIN health.thresholds t
-  WHERE m.polled_slowly;
+  WHERE m.polled_slowly
+    AND NOT EXISTS (SELECT FROM unreachable u WHERE u.endpoint_id = m.endpoint_id);
 
 GRANT SELECT ON TABLE health.problems TO monitor;
 
@@ -4778,6 +5493,94 @@ CREATE VIEW health.stored_entry_conflicts AS
 GRANT SELECT ON TABLE health.stored_entry_conflicts TO monitor;
 
 
+-- ==== meter_stores ==========================================================
+
+-- Every quantity of every history entry copied, as first stored. meter_time
+-- is the meter's own stamp, local, no zone: an entry closed at any time, not
+-- only at a month's start. conflicts counts the copies under the same key
+-- that said otherwise (meter_stores.history_conflicts): the value stands as
+-- first stored, which is not a verdict that it is the right one.
+CREATE VIEW meter_stores.history AS
+  SELECT s.meter_serial, s.register_key, s.meter_time, s.value, q.unit, s.profile,
+         s.profile_version, s.product_code, s.copied_at, s.collector_id, b.received_at,
+         coalesce(k.conflicts, 0) AS conflicts
+  FROM store.stored_entries s
+  JOIN store.profile_stored q
+    ON (q.profile, q.version, q.store, q.register_key)
+       = (s.profile, s.profile_version, s.store, s.register_key)
+  JOIN store.batches b ON b.batch_id = s.batch_id
+  LEFT JOIN (
+    SELECT meter_serial, register_key, meter_time, count(*) AS conflicts
+    FROM store.stored_entry_conflicts
+    WHERE store = 'history'
+    GROUP BY meter_serial, register_key, meter_time
+  ) k ON (k.meter_serial, k.register_key, k.meter_time)
+         = (s.meter_serial, s.register_key, s.meter_time)
+  WHERE s.store = 'history';
+
+GRANT SELECT ON TABLE meter_stores.history TO monitor;
+
+-- Each copy of a history entry that said otherwise than the one stored under
+-- its key, once per batch that brought it.
+CREATE VIEW meter_stores.history_conflicts AS
+  SELECT c.meter_serial, c.register_key, c.meter_time, c.value, q.unit, c.profile,
+         c.profile_version, c.product_code, c.copied_at, c.collector_id, c.received_at
+  FROM store.stored_entry_conflicts c
+  JOIN store.profile_stored q
+    ON (q.profile, q.version, q.store, q.register_key)
+       = (c.profile, c.profile_version, c.store, c.register_key)
+  WHERE c.store = 'history';
+
+GRANT SELECT ON TABLE meter_stores.history_conflicts TO monitor;
+
+-- Every quantity of every load-survey entry copied, as first stored, keyed
+-- as meter_stores.history is. value is the energy of one interval, not a
+-- cumulative register: summed it is display, never a billed quantity, which
+-- comes from cumulative registers only. interval_s is the length of that
+-- interval, per row, since it is set per meter and may change: the meter's
+-- interval setting as read when the entry was copied. meter_time is the
+-- interval's start on the meter's own clock, local, no zone. To place it in
+-- UTC, take the meter's offset from health.meter_clock_offsets at a read
+-- near it; health.meter_clock_steps lists where that offset jumped, between
+-- which the entries are on a clock that was set or stopped. conflicts
+-- counts the copies under the same key that said otherwise
+-- (meter_stores.load_survey_conflicts). A meter's entries are found on the
+-- store's key (meter_serial, store, register_key, meter_time).
+-- contract: central/test/meter_stores.sql, central/test/grants.sql
+CREATE VIEW meter_stores.load_survey AS
+  SELECT s.meter_serial, s.register_key, s.meter_time, s.interval_s, s.value, q.unit, s.profile,
+         s.profile_version, s.product_code, s.copied_at, s.collector_id, b.received_at,
+         coalesce(k.conflicts, 0) AS conflicts
+  FROM store.stored_entries s
+  JOIN store.profile_stored q
+    ON (q.profile, q.version, q.store, q.register_key)
+       = (s.profile, s.profile_version, s.store, s.register_key)
+  JOIN store.batches b ON b.batch_id = s.batch_id
+  LEFT JOIN (
+    SELECT meter_serial, register_key, meter_time, count(*) AS conflicts
+    FROM store.stored_entry_conflicts
+    WHERE store = 'load_survey'
+    GROUP BY meter_serial, register_key, meter_time
+  ) k ON (k.meter_serial, k.register_key, k.meter_time)
+         = (s.meter_serial, s.register_key, s.meter_time)
+  WHERE s.store = 'load_survey';
+
+GRANT SELECT ON TABLE meter_stores.load_survey TO monitor;
+
+-- Each copy of a load-survey entry that said otherwise than the one stored
+-- under its key, once per batch that brought it.
+CREATE VIEW meter_stores.load_survey_conflicts AS
+  SELECT c.meter_serial, c.register_key, c.meter_time, c.interval_s, c.value, q.unit, c.profile,
+         c.profile_version, c.product_code, c.copied_at, c.collector_id, c.received_at
+  FROM store.stored_entry_conflicts c
+  JOIN store.profile_stored q
+    ON (q.profile, q.version, q.store, q.register_key)
+       = (c.profile, c.profile_version, c.store, c.register_key)
+  WHERE c.store = 'load_survey';
+
+GRANT SELECT ON TABLE meter_stores.load_survey_conflicts TO monitor;
+
+
 -- ==== seed rows ============================================================
 
 -- The health views' first thresholds; later sets are added rows (admin).
@@ -4786,13 +5589,13 @@ INSERT INTO registry.health_thresholds
    endpoint_error_rate, snapshot_missed_margin, history_behind_after,
    snapshot_behind_after_elite_500, load_survey_behind_after_elite_440,
    load_survey_behind_after_elite_500, meter_clock_step_after, meter_clock_far_after,
-   copy_failing_interval)
+   copy_failing_interval, endpoint_unreachable_share)
 VALUES
   (interval '1 hour', 4, 0.8, interval '1 day',
    0.05, interval '1 hour', interval '62 days',
    interval '14 days', interval '7 days',
    interval '30 days', interval '5 minutes', interval '15 minutes',
-   interval '30 minutes');
+   interval '30 minutes', 0.5);
 
 -- migrate:down
 -- Forward only: a rollback would drop raw data. Undo with a new migration.
