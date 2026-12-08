@@ -1,0 +1,4 @@
+# Migrations applied before formatting began: never edited, so never
+# formatted. The next squash formats the baseline and empties this list.
+migrations/0050_baseline.sql
+migrations/0051_endpoint_days.sql

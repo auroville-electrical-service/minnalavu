@@ -17,165 +17,238 @@ SELECT admin.create_collector('sqltest_grants');
 -- Roles belong to the cluster, so collectors registered in other databases on
 -- it (the dev database) are here too.
 CREATE TEMP VIEW postgrest_roles AS
-  SELECT 'authenticator'::name AS role
-  UNION SELECT 'collector'
-  UNION SELECT m.roleid::regrole::name FROM pg_auth_members m
-        WHERE m.member = (SELECT oid FROM pg_roles WHERE rolname = 'authenticator');
+SELECT 'authenticator'::name AS role
+UNION
+SELECT 'collector'
+UNION
+SELECT m.roleid::regrole::name FROM pg_auth_members m
+WHERE m.member = (
+  SELECT oid FROM pg_roles
+  WHERE rolname = 'authenticator'
+);
 
 -- Our schemas: everything but the system's and TimescaleDB's own. TimescaleDB
 -- lets every role read its catalog (hypertable and job metadata, no data);
 -- PostgREST does not expose it.
 CREATE TEMP VIEW user_schemas AS
-  SELECT oid, nspname FROM pg_namespace
-  WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-    AND nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
-    AND nspname NOT LIKE '\_timescaledb\_%' AND nspname NOT LIKE 'timescaledb\_%';
+SELECT oid, nspname FROM pg_namespace
+WHERE
+  nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
+  AND nspname NOT LIKE '\_timescaledb\_%' AND nspname NOT LIKE 'timescaledb\_%';
 
 -- Our tables and views, and the chunks that hold the hypertables' rows. A
 -- batch is ingested first so that chunks exist.
 SELECT pg_temp.ingest_as('collector_sqltest_grants', :'basic');
 
 CREATE TEMP VIEW user_relations AS
-  SELECT c.oid, s.nspname, c.relname, c.relkind
-  FROM pg_class c JOIN user_schemas s ON s.oid = c.relnamespace
-  UNION
-  SELECT c.oid, n.nspname, c.relname, c.relkind
-  FROM pg_inherits i
-  JOIN pg_class c ON c.oid = i.inhrelid
-  JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE i.inhparent IN ('store.readings'::regclass, 'store.missed_reads'::regclass,
-                        'store.stored_entries'::regclass);
+SELECT c.oid, s.nspname, c.relname, c.relkind
+FROM pg_class c JOIN user_schemas s ON s.oid = c.relnamespace
+UNION
+SELECT c.oid, n.nspname, c.relname, c.relkind
+FROM pg_inherits i
+JOIN pg_class c ON c.oid = i.inhrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE i.inhparent IN (
+  'store.readings'::regclass, 'store.missed_reads'::regclass,
+  'store.stored_entries'::regclass
+);
 
 SELECT pg_temp.ok(
-  (SELECT count(*) FROM user_relations WHERE nspname = '_timescaledb_internal') >= 3,
-  'the chunks of readings, missed_reads and stored_entries are among the tables checked');
+  (
+    SELECT count(*) FROM user_relations
+    WHERE nspname = '_timescaledb_internal'
+  ) >= 3,
+  'the chunks of readings, missed_reads and stored_entries are among the tables checked'
+);
 
 CREATE TEMP VIEW collector_roles AS
-  SELECT role FROM postgrest_roles WHERE role <> 'authenticator';
+SELECT role FROM postgrest_roles
+WHERE role <> 'authenticator';
 
 SELECT pg_temp.ok(
   (SELECT 'collector_sqltest_grants' IN (SELECT role FROM collector_roles)),
-  'a registered collector''s role is among the roles checked');
+  'a registered collector''s role is among the roles checked'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(role, '; ') FROM postgrest_roles
-   WHERE role NOT IN ('authenticator', 'collector') AND role !~ '^collector_[a-z][a-z0-9_]*$'),
+  (
+    SELECT string_agg(role, '; ') FROM postgrest_roles
+    WHERE role NOT IN ('authenticator', 'collector') AND role !~ '^collector_[a-z][a-z0-9_]*$'
+  ),
   NULL,
-  'authenticator may switch only to collector roles');
+  'authenticator may switch only to collector roles'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
-   FROM postgrest_roles r
-   CROSS JOIN user_relations c
-   CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) p
-   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-     AND has_any_column_privilege(r.role, c.oid, p)),
+  (
+    SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
+    FROM postgrest_roles r
+    CROSS JOIN user_relations c
+    CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) p
+    WHERE
+      c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND has_any_column_privilege(r.role, c.oid, p)
+  ),
   NULL,
-  'no PostgREST role may select, insert, update or reference any table or view, chunks included');
+  'no PostgREST role may select, insert, update or reference any table or view, chunks included'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
-   FROM postgrest_roles r
-   CROSS JOIN user_relations c
-   CROSS JOIN unnest(ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']) p
-   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-     AND has_table_privilege(r.role, c.oid, p)),
+  (
+    SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
+    FROM postgrest_roles r
+    CROSS JOIN user_relations c
+    CROSS JOIN unnest(ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']) p
+    WHERE
+      c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND has_table_privilege(r.role, c.oid, p)
+  ),
   NULL,
-  'no PostgREST role may delete from, truncate or add triggers to any table');
+  'no PostgREST role may delete from, truncate or add triggers to any table'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
-   FROM postgrest_roles r
-   CROSS JOIN user_relations c
-   CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p
-   WHERE c.relkind = 'S' AND has_sequence_privilege(r.role, c.oid, p)),
+  (
+    SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
+    FROM postgrest_roles r
+    CROSS JOIN user_relations c
+    CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p
+    WHERE c.relkind = 'S' AND has_sequence_privilege(r.role, c.oid, p)
+  ),
   NULL,
-  'no PostgREST role may use any sequence');
+  'no PostgREST role may use any sequence'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s may execute %s', r.role, f.oid::regprocedure), '; '
-                     ORDER BY r.role, f.oid::regprocedure::text)
-   FROM postgrest_roles r
-   CROSS JOIN pg_proc f
-   JOIN pg_namespace n ON n.oid = f.pronamespace
-   WHERE n.nspname IN ('store', 'api', 'admin', 'registry', 'health', 'meter_stores')
-     AND has_function_privilege(r.role, f.oid, 'EXECUTE')),
-  (SELECT string_agg(format('%s may execute %s', role, f), '; ' ORDER BY role, f)
-   FROM collector_roles
-   CROSS JOIN unnest(ARRAY['api.collector_config()', 'api.ingest(jsonb)']) f),
+  (
+    SELECT
+      string_agg(
+        format('%s may execute %s', r.role, f.oid::regprocedure), '; '
+        ORDER BY r.role, f.oid::regprocedure::text
+      )
+    FROM postgrest_roles r
+    CROSS JOIN pg_proc f
+    JOIN pg_namespace n ON n.oid = f.pronamespace
+    WHERE
+      n.nspname IN ('store', 'api', 'admin', 'registry', 'health', 'meter_stores')
+      AND has_function_privilege(r.role, f.oid, 'EXECUTE')
+  ),
+  (
+    SELECT string_agg(format('%s may execute %s', role, f), '; ' ORDER BY role, f)
+    FROM collector_roles
+    CROSS JOIN unnest(ARRAY['api.collector_config()', 'api.ingest(jsonb)']) f
+  ),
   'the only functions a PostgREST role may execute are api.ingest and api.collector_config, '
-  || 'and authenticator may execute neither');
+  || 'and authenticator may execute neither'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(r.rolname, ', ' ORDER BY r.rolname)
-   FROM pg_roles r
-   WHERE NOT r.rolsuper AND has_function_privilege(r.oid, 'api.collector_config()', 'EXECUTE')),
+  (
+    SELECT string_agg(r.rolname, ', ' ORDER BY r.rolname)
+    FROM pg_roles r
+    WHERE NOT r.rolsuper AND has_function_privilege(r.oid, 'api.collector_config()', 'EXECUTE')
+  ),
   (SELECT string_agg(role, ', ' ORDER BY role) FROM collector_roles),
-  'no role but collector and the collectors may call api.collector_config');
+  'no role but collector and the collectors may call api.collector_config'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on schema %s', r.role, p, s.nspname), '; '
-                     ORDER BY r.role, s.nspname, p)
-   FROM postgrest_roles r
-   CROSS JOIN user_schemas s
-   CROSS JOIN unnest(ARRAY['USAGE', 'CREATE']) p
-   WHERE has_schema_privilege(r.role, s.oid, p)),
-  (SELECT string_agg(format('%s has USAGE on schema api', role), '; ' ORDER BY role)
-   FROM collector_roles),
-  'collectors may use only the api schema, and no PostgREST role may create anything in one');
+  (SELECT
+    string_agg(
+      format('%s has %s on schema %s', r.role, p, s.nspname), '; '
+      ORDER BY r.role, s.nspname, p
+    )
+  FROM postgrest_roles r
+  CROSS JOIN user_schemas s
+  CROSS JOIN unnest(ARRAY['USAGE', 'CREATE']) p
+  WHERE has_schema_privilege(r.role, s.oid, p)),
+  (
+    SELECT string_agg(format('%s has USAGE on schema api', role), '; ' ORDER BY role)
+    FROM collector_roles
+  ),
+  'collectors may use only the api schema, and no PostgREST role may create anything in one'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s', r.role, p), '; ')
-   FROM postgrest_roles r
-   CROSS JOIN unnest(ARRAY['CREATE', 'TEMPORARY']) p
-   WHERE has_database_privilege(r.role, current_database(), p)),
+  (
+    SELECT string_agg(format('%s has %s', r.role, p), '; ')
+    FROM postgrest_roles r
+    CROSS JOIN unnest(ARRAY['CREATE', 'TEMPORARY']) p
+    WHERE has_database_privilege(r.role, current_database(), p)
+  ),
   NULL,
-  'no PostgREST role may create schemas or temporary tables');
+  'no PostgREST role may create schemas or temporary tables'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(f.oid::regprocedure::text, '; ' ORDER BY f.oid::regprocedure::text)
-   FROM pg_proc f WHERE f.pronamespace = 'api'::regnamespace),
+  (
+    SELECT string_agg(f.oid::regprocedure::text, '; ' ORDER BY f.oid::regprocedure::text)
+    FROM pg_proc f
+    WHERE f.pronamespace = 'api'::regnamespace
+  ),
   'api.collector_config(); api.ingest(jsonb)',
-  'api holds two functions, collector_config and ingest');
+  'api holds two functions, collector_config and ingest'
+);
 
 SELECT pg_temp.is(
-  (SELECT count(*) FROM pg_class WHERE relnamespace = 'api'::regnamespace),
+  (
+    SELECT count(*) FROM pg_class
+    WHERE relnamespace = 'api'::regnamespace
+  ),
   0::bigint,
-  'api holds no tables or views');
+  'api holds no tables or views'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(m.roleid::regrole::text, '; ')
-   FROM pg_auth_members m
-   WHERE m.member = 'authenticator'::regrole AND (m.inherit_option OR NOT m.set_option)),
+  (
+    SELECT string_agg(m.roleid::regrole::text, '; ')
+    FROM pg_auth_members m
+    WHERE m.member = 'authenticator'::regrole AND (m.inherit_option OR NOT m.set_option)
+  ),
   NULL,
-  'authenticator inherits nothing from the roles it may switch to');
+  'authenticator inherits nothing from the roles it may switch to'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s in %s', m.member::regrole, m.roleid::regrole), '; ')
-   FROM pg_auth_members m
-   WHERE m.roleid = 'collector'::regrole AND m.set_option),
+  (
+    SELECT string_agg(format('%s in %s', m.member::regrole, m.roleid::regrole), '; ')
+    FROM pg_auth_members m
+    WHERE m.roleid = 'collector'::regrole AND m.set_option
+  ),
   NULL,
-  'no role may switch to the collector group role itself');
+  'no role may switch to the collector group role itself'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(r.rolname, '; ')
-   FROM pg_roles r
-   WHERE r.rolname IN (SELECT role FROM collector_roles)
-     AND (r.rolcanlogin OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls)),
+  (
+    SELECT string_agg(r.rolname, '; ')
+    FROM pg_roles r
+    WHERE
+      r.rolname IN (SELECT role FROM collector_roles)
+      AND (r.rolcanlogin OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls)
+  ),
   NULL,
-  'collector roles cannot log in and hold no special attribute');
+  'collector roles cannot log in and hold no special attribute'
+);
 
 SELECT pg_temp.ok(
-  (SELECT NOT rolinherit AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb
-          AND NOT rolbypassrls
-   FROM pg_roles WHERE rolname = 'authenticator'),
-  'authenticator is NOINHERIT and holds no special attribute');
+  (SELECT
+    NOT rolinherit AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb
+    AND NOT rolbypassrls
+  FROM pg_roles
+  WHERE rolname = 'authenticator'),
+  'authenticator is NOINHERIT and holds no special attribute'
+);
 
 -- The same, by trying: each statement must be refused for lack of privilege.
 -- (Which roles may be switched to is checked above, in pg_auth_members: SET
 -- ROLE is judged against the session's login role, which here is the owner.)
-SELECT pg_temp.is(pg_temp.sqlstate_as('collector_sqltest_grants', q), '42501',
-                  'a collector is refused: ' || q)
+SELECT
+  pg_temp.is(
+    pg_temp.sqlstate_as('collector_sqltest_grants', q), '42501',
+    'a collector is refused: ' || q
+  )
 FROM unnest(ARRAY[
   'SELECT * FROM store.readings',
   'SELECT * FROM store.missed_reads',
@@ -254,11 +327,16 @@ FROM unnest(ARRAY[
   $q$SELECT store.reject('x', 'y')$q$
 ]) q;
 
-SELECT pg_temp.is(pg_temp.sqlstate_as('collector_sqltest_grants', 'SELECT api.collector_config()'),
-                  '00000', 'a collector may call api.collector_config');
+SELECT pg_temp.is(
+  pg_temp.sqlstate_as('collector_sqltest_grants', 'SELECT api.collector_config()'),
+  '00000', 'a collector may call api.collector_config'
+);
 
-SELECT pg_temp.is(pg_temp.sqlstate_as('authenticator', q), '42501',
-                  'authenticator is refused: ' || q)
+SELECT
+  pg_temp.is(
+    pg_temp.sqlstate_as('authenticator', q), '42501',
+    'authenticator is refused: ' || q
+  )
 FROM unnest(ARRAY[
   $q$SELECT api.ingest('{}')$q$,
   'SELECT api.collector_config()',
@@ -272,12 +350,16 @@ FROM unnest(ARRAY[
 CREATE ROLE sqltest_monitor_login IN ROLE monitor;
 
 CREATE TEMP VIEW monitor_roles AS
-  SELECT 'monitor'::name AS role
-  UNION SELECT 'sqltest_monitor_login';
+SELECT 'monitor'::name AS role
+UNION
+SELECT 'sqltest_monitor_login';
 
 SELECT pg_temp.is(
-  (SELECT string_agg(c.relname::text, ', ' ORDER BY c.relname)
-   FROM pg_class c WHERE c.relnamespace = 'health'::regnamespace AND c.relkind = 'v'),
+  (
+    SELECT string_agg(c.relname::text, ', ' ORDER BY c.relname)
+    FROM pg_class c
+    WHERE c.relnamespace = 'health'::regnamespace AND c.relkind = 'v'
+  ),
   'collector_clocks, collectors, copy_meters, copy_stores, copy_targets, endpoint_days, '
   || 'endpoint_latency, endpoint_reach, endpoint_timeouts, endpoints, energy_drops, '
   || 'meter_clock_offsets, '
@@ -286,91 +368,142 @@ SELECT pg_temp.is(
   || 'probed_targets, problem_kinds, problems, stored_entries, stored_entry_conflicts, '
   || 'target_identities, targets, thresholds, '
   || 'unregistered_serial_places, unregistered_serials',
-  'health holds exactly these health views');
+  'health holds exactly these health views'
+);
 
 SELECT pg_temp.is(
-  (SELECT count(*) FROM pg_class c
-   WHERE c.relnamespace = 'health'::regnamespace AND c.relkind <> 'v'),
+  (
+    SELECT count(*) FROM pg_class c
+    WHERE c.relnamespace = 'health'::regnamespace AND c.relkind <> 'v'
+  ),
   0::bigint,
-  'health holds nothing but views');
+  'health holds nothing but views'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s %s', c.relname, c.relkind), ', ' ORDER BY c.relname)
-   FROM pg_class c WHERE c.relnamespace = 'meter_stores'::regnamespace),
+  (
+    SELECT string_agg(format('%s %s', c.relname, c.relkind), ', ' ORDER BY c.relname)
+    FROM pg_class c
+    WHERE c.relnamespace = 'meter_stores'::regnamespace
+  ),
   'history v, history_conflicts v, load_survey v, load_survey_conflicts v',
-  'meter_stores holds exactly these views, and nothing else');
+  'meter_stores holds exactly these views, and nothing else'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; '
-                     ORDER BY r.role, c.nspname, c.relname, p)
-   FROM monitor_roles r
-   CROSS JOIN user_relations c
-   CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES', 'DELETE', 'TRUNCATE',
-                           'TRIGGER']) p
-   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-     AND CASE WHEN p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
-              THEN has_any_column_privilege(r.role, c.oid, p)
-              ELSE has_table_privilege(r.role, c.oid, p) END),
-  (SELECT string_agg(format('%s has SELECT on %s.%s', r.role, n.nspname, c.relname), '; '
-                     ORDER BY r.role, n.nspname, c.relname)
-   FROM monitor_roles r
-   CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-   WHERE n.nspname IN ('health', 'meter_stores')),
+  (
+    SELECT
+      string_agg(
+        format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; '
+        ORDER BY r.role, c.nspname, c.relname, p
+      )
+    FROM monitor_roles r
+    CROSS JOIN user_relations c
+    CROSS JOIN
+      unnest(ARRAY[
+        'SELECT', 'INSERT', 'UPDATE', 'REFERENCES', 'DELETE', 'TRUNCATE',
+        'TRIGGER'
+      ]) p
+    WHERE
+      c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND CASE
+        WHEN p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+          THEN has_any_column_privilege(r.role, c.oid, p)
+        ELSE has_table_privilege(r.role, c.oid, p)
+      END
+  ),
+  (
+    SELECT
+      string_agg(
+        format('%s has SELECT on %s.%s', r.role, n.nspname, c.relname), '; '
+        ORDER BY r.role, n.nspname, c.relname
+      )
+    FROM monitor_roles r
+    CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('health', 'meter_stores')
+  ),
   'monitor may select from the health and meter_stores views and do nothing else to any table '
-  || 'or view, chunks included');
+  || 'or view, chunks included'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
-   FROM monitor_roles r
-   CROSS JOIN user_relations c
-   CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p
-   WHERE c.relkind = 'S' AND has_sequence_privilege(r.role, c.oid, p)),
+  (
+    SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
+    FROM monitor_roles r
+    CROSS JOIN user_relations c
+    CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p
+    WHERE c.relkind = 'S' AND has_sequence_privilege(r.role, c.oid, p)
+  ),
   NULL,
-  'monitor may use no sequence');
+  'monitor may use no sequence'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s may execute %s', r.role, f.oid::regprocedure), '; ')
-   FROM monitor_roles r
-   CROSS JOIN pg_proc f
-   JOIN pg_namespace n ON n.oid = f.pronamespace
-   WHERE n.nspname IN ('store', 'api', 'admin', 'registry', 'health', 'meter_stores')
-     AND has_function_privilege(r.role, f.oid, 'EXECUTE')),
+  (
+    SELECT string_agg(format('%s may execute %s', r.role, f.oid::regprocedure), '; ')
+    FROM monitor_roles r
+    CROSS JOIN pg_proc f
+    JOIN pg_namespace n ON n.oid = f.pronamespace
+    WHERE
+      n.nspname IN ('store', 'api', 'admin', 'registry', 'health', 'meter_stores')
+      AND has_function_privilege(r.role, f.oid, 'EXECUTE')
+  ),
   NULL,
-  'monitor may execute none of our functions');
+  'monitor may execute none of our functions'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on schema %s', r.role, p, s.nspname), '; '
-                     ORDER BY r.role, s.nspname, p)
-   FROM monitor_roles r
-   CROSS JOIN user_schemas s
-   CROSS JOIN unnest(ARRAY['USAGE', 'CREATE']) p
-   WHERE has_schema_privilege(r.role, s.oid, p)),
-  (SELECT string_agg(format('%s has USAGE on schema %s', role, s), '; ' ORDER BY role, s)
-   FROM monitor_roles CROSS JOIN unnest(ARRAY['health', 'meter_stores']) s),
-  'monitor may use only the health and meter_stores schemas, and create nothing in them');
+  (SELECT
+    string_agg(
+      format('%s has %s on schema %s', r.role, p, s.nspname), '; '
+      ORDER BY r.role, s.nspname, p
+    )
+  FROM monitor_roles r
+  CROSS JOIN user_schemas s
+  CROSS JOIN unnest(ARRAY['USAGE', 'CREATE']) p
+  WHERE has_schema_privilege(r.role, s.oid, p)),
+  (
+    SELECT string_agg(format('%s has USAGE on schema %s', role, s), '; ' ORDER BY role, s)
+    FROM monitor_roles CROSS JOIN unnest(ARRAY['health', 'meter_stores']) s
+  ),
+  'monitor may use only the health and meter_stores schemas, and create nothing in them'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s', r.role, p), '; ')
-   FROM monitor_roles r
-   CROSS JOIN unnest(ARRAY['CREATE', 'TEMPORARY']) p
-   WHERE has_database_privilege(r.role, current_database(), p)),
+  (
+    SELECT string_agg(format('%s has %s', r.role, p), '; ')
+    FROM monitor_roles r
+    CROSS JOIN unnest(ARRAY['CREATE', 'TEMPORARY']) p
+    WHERE has_database_privilege(r.role, current_database(), p)
+  ),
   NULL,
-  'monitor may not create schemas or temporary tables');
+  'monitor may not create schemas or temporary tables'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(m.roleid::regrole::text, '; ')
-   FROM pg_auth_members m WHERE m.member = 'monitor'::regrole),
+  (
+    SELECT string_agg(m.roleid::regrole::text, '; ')
+    FROM pg_auth_members m
+    WHERE m.member = 'monitor'::regrole
+  ),
   NULL,
-  'monitor is a member of no other role');
+  'monitor is a member of no other role'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(r.rolname, '; ')
-   FROM pg_roles r
-   WHERE r.rolname IN (SELECT role FROM monitor_roles)
-     AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication
-          OR (r.rolname = 'monitor' AND r.rolcanlogin))),
+  (
+    SELECT string_agg(r.rolname, '; ')
+    FROM pg_roles r
+    WHERE
+      r.rolname IN (SELECT role FROM monitor_roles)
+      AND (
+        r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication
+        OR (r.rolname = 'monitor' AND r.rolcanlogin)
+      )
+  ),
   NULL,
-  'monitor cannot log in and holds no special attribute');
+  'monitor cannot log in and holds no special attribute'
+);
 
 SELECT pg_temp.is(pg_temp.sqlstate_as('monitor', q), '00000', 'monitor may: ' || q)
 FROM unnest(ARRAY[
@@ -465,98 +598,159 @@ CREATE ROLE sqltest_staff_login IN ROLE minkanakku_staff;
 CREATE ROLE sqltest_portal;
 
 CREATE TEMP VIEW staff_roles AS
-  SELECT 'minkanakku_staff'::name AS role
-  UNION SELECT 'sqltest_staff_login';
+SELECT 'minkanakku_staff'::name AS role
+UNION
+SELECT 'sqltest_staff_login';
 
 SELECT pg_temp.is(
-  (SELECT string_agg(r.rolname, ', ' ORDER BY r.rolname)
-   FROM pg_roles r
-   WHERE NOT r.rolsuper
-     AND has_function_privilege(r.oid, 'jobs.request_job(text, text, text[], text)', 'EXECUTE')),
-  (SELECT string_agg(r.rolname, ', ' ORDER BY r.rolname)
-   FROM pg_roles r
-   WHERE NOT r.rolsuper AND pg_has_role(r.oid, 'minkanakku_staff', 'USAGE')),
-  'no role but minkanakku_staff and its members may call jobs.request_job');
+  (
+    SELECT string_agg(r.rolname, ', ' ORDER BY r.rolname)
+    FROM pg_roles r
+    WHERE
+      NOT r.rolsuper
+      AND has_function_privilege(r.oid, 'jobs.request_job(text, text, text[], text)', 'EXECUTE')
+  ),
+  (
+    SELECT string_agg(r.rolname, ', ' ORDER BY r.rolname)
+    FROM pg_roles r
+    WHERE NOT r.rolsuper AND pg_has_role(r.oid, 'minkanakku_staff', 'USAGE')
+  ),
+  'no role but minkanakku_staff and its members may call jobs.request_job'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s may execute %s', r.role, f.oid::regprocedure), '; '
-                     ORDER BY r.role, f.oid::regprocedure::text)
-   FROM staff_roles r
-   CROSS JOIN pg_proc f
-   JOIN pg_namespace n ON n.oid = f.pronamespace
-   WHERE n.nspname IN ('store', 'api', 'admin', 'registry', 'health', 'meter_stores', 'jobs')
-     AND has_function_privilege(r.role, f.oid, 'EXECUTE')),
-  (SELECT string_agg(format('%s may execute jobs.request_job(text,text,text[],text)', role), '; '
-                     ORDER BY role)
-   FROM staff_roles),
-  'the only function minkanakku_staff may execute is jobs.request_job');
+  (
+    SELECT
+      string_agg(
+        format('%s may execute %s', r.role, f.oid::regprocedure), '; '
+        ORDER BY r.role, f.oid::regprocedure::text
+      )
+    FROM staff_roles r
+    CROSS JOIN pg_proc f
+    JOIN pg_namespace n ON n.oid = f.pronamespace
+    WHERE
+      n.nspname IN ('store', 'api', 'admin', 'registry', 'health', 'meter_stores', 'jobs')
+      AND has_function_privilege(r.role, f.oid, 'EXECUTE')
+  ),
+  (SELECT
+    string_agg(
+      format('%s may execute jobs.request_job(text,text,text[],text)', role), '; '
+      ORDER BY role
+    )
+  FROM staff_roles),
+  'the only function minkanakku_staff may execute is jobs.request_job'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; '
-                     ORDER BY r.role, c.nspname, c.relname, p)
-   FROM staff_roles r
-   CROSS JOIN user_relations c
-   CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES', 'DELETE', 'TRUNCATE',
-                           'TRIGGER']) p
-   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-     AND CASE WHEN p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
-              THEN has_any_column_privilege(r.role, c.oid, p)
-              ELSE has_table_privilege(r.role, c.oid, p) END),
-  (SELECT string_agg(format('%s has SELECT on jobs.request_status', role), '; ' ORDER BY role)
-   FROM staff_roles),
-  'minkanakku_staff may select from jobs.request_status and do nothing else to any table or view, chunks included');
+  (
+    SELECT
+      string_agg(
+        format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; '
+        ORDER BY r.role, c.nspname, c.relname, p
+      )
+    FROM staff_roles r
+    CROSS JOIN user_relations c
+    CROSS JOIN
+      unnest(ARRAY[
+        'SELECT', 'INSERT', 'UPDATE', 'REFERENCES', 'DELETE', 'TRUNCATE',
+        'TRIGGER'
+      ]) p
+    WHERE
+      c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND CASE
+        WHEN p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+          THEN has_any_column_privilege(r.role, c.oid, p)
+        ELSE has_table_privilege(r.role, c.oid, p)
+      END
+  ),
+  (
+    SELECT string_agg(format('%s has SELECT on jobs.request_status', role), '; ' ORDER BY role)
+    FROM staff_roles
+  ),
+  'minkanakku_staff may select from jobs.request_status and do nothing else to any table or view, chunks included'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
-   FROM staff_roles r
-   CROSS JOIN user_relations c
-   CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p
-   WHERE c.relkind = 'S' AND has_sequence_privilege(r.role, c.oid, p)),
+  (
+    SELECT string_agg(format('%s has %s on %s.%s', r.role, p, c.nspname, c.relname), '; ')
+    FROM staff_roles r
+    CROSS JOIN user_relations c
+    CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p
+    WHERE c.relkind = 'S' AND has_sequence_privilege(r.role, c.oid, p)
+  ),
   NULL,
-  'minkanakku_staff may use no sequence');
+  'minkanakku_staff may use no sequence'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on schema %s', r.role, p, s.nspname), '; '
-                     ORDER BY r.role, s.nspname, p)
-   FROM staff_roles r
-   CROSS JOIN user_schemas s
-   CROSS JOIN unnest(ARRAY['USAGE', 'CREATE']) p
-   WHERE has_schema_privilege(r.role, s.oid, p)),
-  (SELECT string_agg(format('%s has USAGE on schema jobs', role), '; ' ORDER BY role)
-   FROM staff_roles),
-  'minkanakku_staff may use only the jobs schema, and create nothing in it');
+  (SELECT
+    string_agg(
+      format('%s has %s on schema %s', r.role, p, s.nspname), '; '
+      ORDER BY r.role, s.nspname, p
+    )
+  FROM staff_roles r
+  CROSS JOIN user_schemas s
+  CROSS JOIN unnest(ARRAY['USAGE', 'CREATE']) p
+  WHERE has_schema_privilege(r.role, s.oid, p)),
+  (
+    SELECT string_agg(format('%s has USAGE on schema jobs', role), '; ' ORDER BY role)
+    FROM staff_roles
+  ),
+  'minkanakku_staff may use only the jobs schema, and create nothing in it'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s', r.role, p), '; ')
-   FROM staff_roles r
-   CROSS JOIN unnest(ARRAY['CREATE', 'TEMPORARY']) p
-   WHERE has_database_privilege(r.role, current_database(), p)),
+  (
+    SELECT string_agg(format('%s has %s', r.role, p), '; ')
+    FROM staff_roles r
+    CROSS JOIN unnest(ARRAY['CREATE', 'TEMPORARY']) p
+    WHERE has_database_privilege(r.role, current_database(), p)
+  ),
   NULL,
-  'minkanakku_staff may not create schemas or temporary tables');
+  'minkanakku_staff may not create schemas or temporary tables'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(m.roleid::regrole::text, '; ')
-   FROM pg_auth_members m WHERE m.member = 'minkanakku_staff'::regrole),
+  (
+    SELECT string_agg(m.roleid::regrole::text, '; ')
+    FROM pg_auth_members m
+    WHERE m.member = 'minkanakku_staff'::regrole
+  ),
   NULL,
-  'minkanakku_staff is a member of no other role');
+  'minkanakku_staff is a member of no other role'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(r.rolname, '; ')
-   FROM pg_roles r
-   WHERE r.rolname IN (SELECT role FROM staff_roles)
-     AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication
-          OR (r.rolname = 'minkanakku_staff' AND r.rolcanlogin))),
+  (
+    SELECT string_agg(r.rolname, '; ')
+    FROM pg_roles r
+    WHERE
+      r.rolname IN (SELECT role FROM staff_roles)
+      AND (
+        r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication
+        OR (r.rolname = 'minkanakku_staff' AND r.rolcanlogin)
+      )
+  ),
   NULL,
-  'minkanakku_staff cannot log in and holds no special attribute');
+  'minkanakku_staff cannot log in and holds no special attribute'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s may execute %s', r.role, f.oid::regprocedure), '; ')
-   FROM (SELECT role FROM postgrest_roles UNION SELECT role FROM monitor_roles) r
-   CROSS JOIN pg_proc f
-   WHERE f.pronamespace = 'jobs'::regnamespace
-     AND has_function_privilege(r.role, f.oid, 'EXECUTE')),
+  (
+    SELECT string_agg(format('%s may execute %s', r.role, f.oid::regprocedure), '; ')
+    FROM (
+      SELECT role FROM postgrest_roles
+      UNION
+      SELECT role FROM monitor_roles
+    ) r
+    CROSS JOIN pg_proc f
+    WHERE
+      f.pronamespace = 'jobs'::regnamespace
+      AND has_function_privilege(r.role, f.oid, 'EXECUTE')
+  ),
   NULL,
-  'no PostgREST role and no monitor may execute any function in jobs');
+  'no PostgREST role and no monitor may execute any function in jobs'
+);
 
 -- The same, by trying. A call that gets past the privilege check is refused
 -- for its arguments (22023), not for lack of privilege (42501).
@@ -566,8 +760,11 @@ CROSS JOIN unnest(ARRAY[
   $q$SELECT jobs.request_job('sqltest_none', 'read_on_demand', ARRAY['S'], 'staff:1')$q$
 ]) q;
 
-SELECT pg_temp.is(pg_temp.sqlstate_as('minkanakku_staff', q), '00000',
-                  'minkanakku_staff may: ' || q)
+SELECT
+  pg_temp.is(
+    pg_temp.sqlstate_as('minkanakku_staff', q), '00000',
+    'minkanakku_staff may: ' || q
+  )
 FROM unnest(ARRAY['SELECT * FROM jobs.request_status']) q;
 
 SELECT pg_temp.is(pg_temp.sqlstate_as(r, q), '42501', r || ' is refused: ' || q)
@@ -578,8 +775,11 @@ CROSS JOIN unnest(ARRAY[
   'SELECT * FROM jobs.requests'
 ]) q;
 
-SELECT pg_temp.is(pg_temp.sqlstate_as('minkanakku_staff', q), '42501',
-                  'minkanakku_staff is refused: ' || q)
+SELECT
+  pg_temp.is(
+    pg_temp.sqlstate_as('minkanakku_staff', q), '42501',
+    'minkanakku_staff is refused: ' || q
+  )
 FROM unnest(ARRAY[
   'SELECT * FROM jobs.requests',
   'SELECT * FROM jobs.request_readings',
@@ -642,79 +842,79 @@ FROM unnest(ARRAY[
 CREATE ROLE sqltest_both_login IN ROLE monitor, minkanakku_staff;
 
 CREATE TEMP VIEW member_logins AS
-  WITH RECURSIVE m(oid) AS (
-    SELECT member FROM pg_auth_members
-    WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('monitor', 'minkanakku_staff'))
-    UNION SELECT a.member FROM pg_auth_members a JOIN m ON a.roleid = m.oid)
-  SELECT r.oid, r.rolname AS role FROM m JOIN pg_roles r USING (oid);
+WITH RECURSIVE m(oid) AS (
+SELECT member FROM pg_auth_members
+WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('monitor', 'minkanakku_staff'))
+UNION SELECT a.member FROM pg_auth_members a JOIN m ON a.roleid = m.oid)
+SELECT r.oid, r.rolname AS role FROM m JOIN pg_roles r USING (oid);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(role, ', ' ORDER BY role) FROM member_logins
-   WHERE role LIKE 'sqltest\_%'),
-  'sqltest_both_login, sqltest_monitor_login, sqltest_staff_login',
-  'the logins checked include one holding each role alone and one holding both');
+(SELECT string_agg(role, ', ' ORDER BY role) FROM member_logins
+WHERE role LIKE 'sqltest\_%'),
+'sqltest_both_login, sqltest_monitor_login, sqltest_staff_login',
+'the logins checked include one holding each role alone and one holding both');
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s in %s', l.role, a.roleid::regrole), '; ')
-   FROM pg_auth_members a JOIN member_logins l ON l.oid = a.member
-   WHERE a.roleid NOT IN ('monitor'::regrole, 'minkanakku_staff'::regrole)),
-  NULL,
-  'a login under monitor or minkanakku_staff holds no other role');
+(SELECT string_agg(format('%s in %s', l.role, a.roleid::regrole), '; ')
+FROM pg_auth_members a JOIN member_logins l ON l.oid = a.member
+WHERE a.roleid NOT IN ('monitor'::regrole, 'minkanakku_staff'::regrole)),
+NULL,
+'a login under monitor or minkanakku_staff holds no other role');
 
 SELECT pg_temp.is(
-  (SELECT string_agg(r.rolname, '; ')
-   FROM pg_roles r JOIN member_logins l USING (oid)
-   WHERE r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication),
-  NULL,
-  'no login under monitor or minkanakku_staff holds a special attribute');
+(SELECT string_agg(r.rolname, '; ')
+FROM pg_roles r JOIN member_logins l USING (oid)
+WHERE r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication),
+NULL,
+'no login under monitor or minkanakku_staff holds a special attribute');
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s has %s on %s', l.role, g.privilege_type, g.what), '; '
-                     ORDER BY l.role, g.what, g.privilege_type)
-   FROM member_logins l
-   JOIN (SELECT (aclexplode(c.relacl)).*, c.oid::regclass::text AS what FROM pg_class c
-         UNION ALL
-         SELECT (aclexplode(a.attacl)).*, format('%s.%s', a.attrelid::regclass, a.attname)
-         FROM pg_attribute a WHERE a.attacl IS NOT NULL
-         UNION ALL
-         SELECT (aclexplode(n.nspacl)).*, 'schema ' || n.nspname FROM pg_namespace n
-         UNION ALL
-         SELECT (aclexplode(f.proacl)).*, f.oid::regprocedure::text FROM pg_proc f
-         UNION ALL
-         SELECT (aclexplode(d.datacl)).*, 'database ' || d.datname FROM pg_database d) g
-     ON g.grantee = l.oid),
-  NULL,
-  'no right is granted by name to a login under monitor or minkanakku_staff');
+(SELECT string_agg(format('%s has %s on %s', l.role, g.privilege_type, g.what), '; '
+ORDER BY l.role, g.what, g.privilege_type)
+FROM member_logins l
+JOIN (SELECT (aclexplode(c.relacl)).*, c.oid::regclass::text AS what FROM pg_class c
+UNION ALL
+SELECT (aclexplode(a.attacl)).*, format('%s.%s', a.attrelid::regclass, a.attname)
+FROM pg_attribute a WHERE a.attacl IS NOT NULL
+UNION ALL
+SELECT (aclexplode(n.nspacl)).*, 'schema ' || n.nspname FROM pg_namespace n
+UNION ALL
+SELECT (aclexplode(f.proacl)).*, f.oid::regprocedure::text FROM pg_proc f
+UNION ALL
+SELECT (aclexplode(d.datacl)).*, 'database ' || d.datname FROM pg_database d) g
+ON g.grantee = l.oid),
+NULL,
+'no right is granted by name to a login under monitor or minkanakku_staff');
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s owns %s', l.role, o.what), '; ' ORDER BY l.role, o.what)
-   FROM member_logins l
-   JOIN (SELECT relowner AS owner, oid::regclass::text AS what FROM pg_class
-         UNION ALL SELECT nspowner, 'schema ' || nspname FROM pg_namespace
-         UNION ALL SELECT proowner, oid::regprocedure::text FROM pg_proc
-         UNION ALL SELECT datdba, 'database ' || datname FROM pg_database) o
-     ON o.owner = l.oid),
-  NULL,
-  'no login under monitor or minkanakku_staff owns anything');
+(SELECT string_agg(format('%s owns %s', l.role, o.what), '; ' ORDER BY l.role, o.what)
+FROM member_logins l
+JOIN (SELECT relowner AS owner, oid::regclass::text AS what FROM pg_class
+UNION ALL SELECT nspowner, 'schema ' || nspname FROM pg_namespace
+UNION ALL SELECT proowner, oid::regprocedure::text FROM pg_proc
+UNION ALL SELECT datdba, 'database ' || datname FROM pg_database) o
+ON o.owner = l.oid),
+NULL,
+'no login under monitor or minkanakku_staff owns anything');
 
 -- A login holding both roles reaches what each grants, and nothing more.
 SELECT pg_temp.is(pg_temp.sqlstate_as('sqltest_both_login', q), '00000',
-                  'a login holding both may: ' || q)
+'a login holding both may: ' || q)
 FROM unnest(ARRAY['SELECT * FROM health.problems', 'SELECT * FROM jobs.request_status']) q;
 
 SELECT pg_temp.is(pg_temp.sqlstate_as('sqltest_both_login', q), '22023',
-                  'a login holding both may call: ' || q)
+'a login holding both may call: ' || q)
 FROM unnest(ARRAY[
-  $q$SELECT jobs.request_job('sqltest_none', 'read_on_demand', ARRAY['S'], 'staff:1')$q$
+$q$SELECT jobs.request_job('sqltest_none', 'read_on_demand', ARRAY['S'], 'staff:1')$q$
 ]) q;
 
 SELECT pg_temp.is(pg_temp.sqlstate_as('sqltest_both_login', q), '42501',
-                  'a login holding both is refused: ' || q)
+'a login holding both is refused: ' || q)
 FROM unnest(ARRAY[
-  'SELECT * FROM store.readings',
-  'SELECT * FROM registry.meter_history',
-  'SELECT * FROM jobs.requests',
-  $q$SELECT api.ingest('{}')$q$
+'SELECT * FROM store.readings',
+'SELECT * FROM registry.meter_history',
+'SELECT * FROM jobs.requests',
+$q$SELECT api.ingest('{}')$q$
 ]) q;
 
 ROLLBACK;

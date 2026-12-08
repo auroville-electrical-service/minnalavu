@@ -73,19 +73,23 @@ $$;
 -- Every bounded integer in the schema, at its path in the config's first
 -- endpoint and first meter: {endpoints,0,port}, {endpoints,0,meters,0,unit_id}.
 CREATE TEMP TABLE bounded AS
-WITH RECURSIVE walk(path, node) AS (
-  SELECT ARRAY[]::text[], pg_temp.resolved(:'schema', :'schema')
-  UNION ALL
-  SELECT w.path || k.next, pg_temp.resolved(:'schema', k.node)
-  FROM walk w
-  CROSS JOIN LATERAL (
-    SELECT p.key AS next, p.value AS node FROM jsonb_each(w.node -> 'properties') p
+WITH RECURSIVE
+  walk (path, node) AS (
+    SELECT ARRAY[]::text[], pg_temp.resolved(:'schema', :'schema')
     UNION ALL
-    SELECT '0', w.node -> 'items' WHERE w.node ? 'items'
-  ) k
-)
+    SELECT w.path || k.next, pg_temp.resolved(:'schema', k.node)
+    FROM walk w
+    CROSS JOIN LATERAL (
+      SELECT p.key AS next, p.value AS node FROM jsonb_each(w.node -> 'properties') p
+      UNION ALL
+      SELECT '0', w.node -> 'items'
+      WHERE w.node ? 'items'
+    ) k
+  )
+
 SELECT path, (node ->> 'minimum')::bigint AS minimum, (node ->> 'maximum')::bigint AS maximum
-FROM walk WHERE node ->> 'type' = 'integer';
+FROM walk
+WHERE node ->> 'type' = 'integer';
 
 SELECT pg_temp.is(
   (SELECT string_agg(array_to_string(path, '.'), ' ' ORDER BY path) FROM bounded),
@@ -94,7 +98,8 @@ SELECT pg_temp.is(
   || 'endpoints.0.meters.0.unit_id endpoints.0.port endpoints.0.probe.0 '
   || 'endpoints.0.reconnect_backoff_ms.max endpoints.0.reconnect_backoff_ms.min '
   || 'endpoints.0.retries endpoints.0.retry_ms endpoints.0.timeout_ms',
-  'the schema bounds the integers the registry stores, and only those');
+  'the schema bounds the integers the registry stores, and only those'
+);
 
 SELECT pg_temp.is(pg_temp.register(:'basic'), '00000', 'the registry holds the contract fixture');
 
@@ -112,26 +117,42 @@ LANGUAGE sql AS $$
               ELSE jsonb_set(config, path, to_jsonb(v)) END
 $$;
 
-SELECT pg_temp.is(pg_temp.register(pg_temp.with_value(:'basic', path, v)), want,
-  format('the registry %s %s = %s, as the schema does',
-         CASE want WHEN '00000' THEN 'accepts' ELSE 'refuses' END, array_to_string(path, '.'), v))
+SELECT
+  pg_temp.is(
+    pg_temp.register(pg_temp.with_value(:'basic', path, v)), want,
+    format(
+      'the registry %s %s = %s, as the schema does',
+      CASE want WHEN '00000' THEN 'accepts' ELSE 'refuses' END, array_to_string(path, '.'), v
+    )
+  )
 FROM bounded
-CROSS JOIN LATERAL (VALUES (minimum, '00000'), (maximum, '00000'),
-                           (minimum - 1, '23514'), (maximum + 1, '23514')) t(v, want);
+CROSS JOIN LATERAL (
+  VALUES (minimum, '00000'), (maximum, '00000'),
+  (minimum - 1, '23514'), (maximum + 1, '23514')
+) t (v, want);
 
 SELECT pg_temp.is(
   (SELECT jsonb_agg(f::text ORDER BY f::text) FROM unnest(enum_range(NULL::registry.framing)) f),
-  (SELECT jsonb_agg(f ORDER BY f::text)
-   FROM jsonb_array_elements(:'schema'::jsonb #> '{$defs,endpoint,properties,framing,enum}') f),
-  'the registry''s framings are the schema''s');
+  (
+    SELECT jsonb_agg(f ORDER BY f::text)
+    FROM jsonb_array_elements(:'schema'::jsonb #> '{$defs,endpoint,properties,framing,enum}') f
+  ),
+  'the registry''s framings are the schema''s'
+);
 
-SELECT pg_temp.ok(pg_temp.register(pg_temp.changed(:'basic', c)) <> '00000',
-  'the registry refuses the contract''s case ' || (c ->> 'name'))
+SELECT
+  pg_temp.ok(
+    pg_temp.register(pg_temp.changed(:'basic', c)) <> '00000',
+    'the registry refuses the contract''s case ' || (c ->> 'name')
+  )
 FROM jsonb_array_elements(:'cases'::jsonb -> 'cases') c
 WHERE c -> 'by' ? 'registry';
 
-SELECT pg_temp.is(pg_temp.register(pg_temp.applied(:'basic', v -> 'changes')), '00000',
-  'the registry accepts the contract''s change ' || (v ->> 'name'))
+SELECT
+  pg_temp.is(
+    pg_temp.register(pg_temp.applied(:'basic', v -> 'changes')), '00000',
+    'the registry accepts the contract''s change ' || (v ->> 'name')
+  )
 FROM jsonb_array_elements(:'cases'::jsonb -> 'valid') v
 WHERE v -> 'by' ? 'registry';
 

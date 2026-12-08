@@ -7,14 +7,16 @@
 
 BEGIN;
 
-SELECT admin.set_health_thresholds(collector_silent_after => '1 hour',
+SELECT admin.set_health_thresholds(
+  collector_silent_after => '1 hour',
   meter_silent_intervals => 4, backlog_near_capacity => 0.8, lookback => '1 day',
   endpoint_error_rate => 0.1, snapshot_missed_margin => '1 hour',
   history_behind_after => '62 days', snapshot_behind_after_elite_500 => '14 days',
   load_survey_behind_after_elite_440 => '7 days', load_survey_behind_after_elite_500 => '30 days',
   meter_clock_step_after => '5 minutes', meter_clock_far_after => '15 minutes',
   copy_failing_interval => '30 minutes',
-  endpoint_unreachable_share => 0.5);
+  endpoint_unreachable_share => 0.5
+);
 
 INSERT INTO store.collectors (id) VALUES ('sqlp_a'), ('sqlp_b');
 
@@ -45,8 +47,10 @@ LANGUAGE sql AS $$
 $$;
 
 -- n missed reads for reason at host:502 by collector who, a minute apart, the last `ago`.
-CREATE FUNCTION pg_temp.missed(who text, host text, n integer, ago interval,
-                               reason store.missed_reason)
+CREATE FUNCTION pg_temp.missed(
+  who text, host text, n integer, ago interval,
+  reason store.missed_reason
+)
 RETURNS void
 LANGUAGE sql AS $$
   INSERT INTO store.missed_reads
@@ -72,7 +76,13 @@ SELECT admin.change_endpoint(
   endpoint_id => 'sqlp_moved', valid_from => now() - interval '1 hour', collector_id => 'sqlp_a',
   host => '10.0.1.6', port => 502, framing => 'tcp', polled_by_other_system => false,
   timeout_ms => 1000, max_timeouts => 3, retries => 2, busy_backoff_ms => 500,
-  reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000, interval_ms => 900000, retry_ms => 1800000, copy => false, trailing_crc => false);
+  reconnect_backoff_min_ms => 1000,
+  reconnect_backoff_max_ms => 60000,
+  interval_ms => 900000,
+  retry_ms => 1800000,
+  copy => false,
+  trailing_crc => false
+);
 SELECT admin.retire_endpoint('sqlp_retired', now() - interval '1 hour');
 
 -- steady: 1 timeout in 100, and a day-old burst outside the lookback;
@@ -104,11 +114,15 @@ SELECT pg_temp.missed('sqlp_a', '10.0.1.8', 2, '2 hours', 'timeout');
 SELECT pg_temp.missed('sqlp_a', '10.0.1.8', 30, '5 minutes', 'timeout');
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s %s:%s %s %s %s %s %s %s', endpoint_id, host, port, readings,
-                            missed_reads, failed_reads, missed_by_reason,
-                            coalesce(error_rate::text, 'none'), erroring),
-                     '; ' ORDER BY endpoint_id)
-   FROM health.endpoints WHERE endpoint_id LIKE 'sqlp_%'),
+  (SELECT
+    string_agg(format(
+      '%s %s:%s %s %s %s %s %s %s', endpoint_id, host, port, readings,
+      missed_reads, failed_reads, missed_by_reason,
+      coalesce(error_rate::text, 'none'), erroring
+    ),
+    '; ' ORDER BY endpoint_id)
+  FROM health.endpoints
+  WHERE endpoint_id LIKE 'sqlp_%'),
   'sqlp_edge 10.0.1.3:502 9 1 1 {"closed": 1} 0.1000 t; '
   || 'sqlp_flaky 10.0.1.2:502 7 3 3 {"timeout": 2, "exception": 1} 0.3000 t; '
   || 'sqlp_meter_side 10.0.1.4:502 2 3 0 {"decode": 1, "profile_mismatch": 2} 0.0000 f; '
@@ -119,19 +133,27 @@ SELECT pg_temp.is(
   || 'sqlp_steady 10.0.1.1:502 99 1 1 {"timeout": 1} 0.0100 f',
   'per endpoint, the reads due within the lookback at each address it had while in service, '
   || 'by its collector; decode and profile_mismatch are not failures; erroring at or above '
-  || 'the threshold, only while in service and read by us');
+  || 'the threshold, only while in service and read by us'
+);
 
 SELECT pg_temp.is(
-  (SELECT detail FROM health.problems WHERE kind = 'endpoint_errors' AND subject = 'sqlp_flaky'),
+  (
+    SELECT detail FROM health.problems
+    WHERE kind = 'endpoint_errors' AND subject = 'sqlp_flaky'
+  ),
   '3 of 10 reads failed (30.00%) within 1 day, missed by reason {"timeout": 2, "exception": 1}, '
   || 'at 10.0.1.2:502 via sqlp_a',
-  'an erroring endpoint''s problem says how many reads failed, why, and where');
+  'an erroring endpoint''s problem says how many reads failed, why, and where'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(subject, ', ' ORDER BY subject) FROM health.problems
-   WHERE kind = 'endpoint_errors'),
+  (
+    SELECT string_agg(subject, ', ' ORDER BY subject) FROM health.problems
+    WHERE kind = 'endpoint_errors'
+  ),
   'sqlp_edge, sqlp_flaky, sqlp_moved',
-  'each erroring endpoint is one problem');
+  'each erroring endpoint is one problem'
+);
 
 -- n missed reads unreachable with detail at host:502 by sqlp_a, a minute
 -- apart, the last `ago`.
@@ -163,22 +185,34 @@ SELECT pg_temp.unreachable('10.0.2.3', 3, '5 minutes', 'econnrefused');
 SELECT pg_temp.missed('sqlp_a', '10.0.2.4', 3, '5 minutes', 'closed');
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s %s', kind, subject), '; ' ORDER BY kind, subject)
-   FROM health.problems WHERE subject LIKE 'sqlq_%'),
+  (
+    SELECT string_agg(format('%s %s', kind, subject), '; ' ORDER BY kind, subject)
+    FROM health.problems
+    WHERE subject LIKE 'sqlq_%'
+  ),
   'endpoint_closes_connections sqlq_closing; endpoint_errors sqlq_mid_read; '
   || 'endpoint_errors sqlq_refused; endpoint_errors sqlq_reopened',
   'an erroring endpoint whose last missed read was a connection closed before a byte, with '
-  || 'no reading since, is that problem instead');
+  || 'no reading since, is that problem instead'
+);
 
 SELECT pg_temp.is(
-  (SELECT detail FROM health.problems WHERE subject = 'sqlq_closing'),
-  format('took the last connection and closed it before sending a byte, at %s; '
-         || 'no reading since %s; at 10.0.2.1:502 via sqlp_a',
-         now() - interval '5 minutes', now() - interval '30 minutes'),
-  'an endpoint that closes connections says when it last did, its last reading and where it is');
+  (
+    SELECT detail FROM health.problems
+    WHERE subject = 'sqlq_closing'
+  ),
+  format(
+    'took the last connection and closed it before sending a byte, at %s; '
+    || 'no reading since %s; at 10.0.2.1:502 via sqlp_a',
+    now() - interval '5 minutes', now() - interval '30 minutes'
+  ),
+  'an endpoint that closes connections says when it last did, its last reading and where it is'
+);
 
-SELECT pg_temp.is(pg_temp.unkeyed_scans('SELECT * FROM health.endpoints'), NULL,
-  'the view reads readings and missed reads only by index lookups, never by a scan');
+SELECT pg_temp.is(
+  pg_temp.unkeyed_scans('SELECT * FROM health.endpoints'), null,
+  'the view reads readings and missed reads only by index lookups, never by a scan'
+);
 
 -- Each index lookup in the plan of q on an index over the endpoint's address
 -- (the address and time, or the address, unit and time), by table, and
@@ -201,24 +235,32 @@ BEGIN
 END
 $$;
 
-SELECT pg_temp.is(pg_temp.address_lookups('SELECT * FROM health.endpoints'),
+SELECT pg_temp.is(
+  pg_temp.address_lookups('SELECT * FROM health.endpoints'),
   'missed_reads true, readings true',
-  'readings and missed reads are looked up by address and time, read_at bounded in the index');
+  'readings and missed reads are looked up by address and time, read_at bounded in the index'
+);
 
-SELECT admin.set_health_thresholds(collector_silent_after => '1 hour',
+SELECT admin.set_health_thresholds(
+  collector_silent_after => '1 hour',
   meter_silent_intervals => 4, backlog_near_capacity => 0.8, lookback => '3 days',
   endpoint_error_rate => 0.2, snapshot_missed_margin => '1 hour',
   history_behind_after => '62 days', snapshot_behind_after_elite_500 => '14 days',
   load_survey_behind_after_elite_440 => '7 days', load_survey_behind_after_elite_500 => '30 days',
   meter_clock_step_after => '5 minutes', meter_clock_far_after => '15 minutes',
   copy_failing_interval => '30 minutes',
-  endpoint_unreachable_share => 0.5);
+  endpoint_unreachable_share => 0.5
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s %s', endpoint_id, error_rate), ', ' ORDER BY endpoint_id)
-   FROM health.endpoints WHERE erroring AND endpoint_id LIKE 'sqlp_%'),
+  (
+    SELECT string_agg(format('%s %s', endpoint_id, error_rate), ', ' ORDER BY endpoint_id)
+    FROM health.endpoints
+    WHERE erroring AND endpoint_id LIKE 'sqlp_%'
+  ),
   'sqlp_flaky 0.3000, sqlp_steady 0.3400',
-  'the lookback and error rate in force are the ones judged by');
+  'the lookback and error rate in force are the ones judged by'
+);
 
 -- health.endpoint_days: times are set from today's UTC midnight, so a day's
 -- reads stay in their day whenever the test runs.
@@ -257,8 +299,10 @@ LANGUAGE sql AS $$
 $$;
 
 -- n missed reads for reason at host:502 and unit by sqlp_a, a second apart from t0 + at.
-CREATE FUNCTION pg_temp.day_missed(host text, unit integer, n integer, at interval,
-                                   reason store.missed_reason)
+CREATE FUNCTION pg_temp.day_missed(
+  host text, unit integer, n integer, at interval,
+  reason store.missed_reason
+)
 RETURNS void
 LANGUAGE sql AS $$
   INSERT INTO store.missed_reads
@@ -274,7 +318,7 @@ $$;
 SELECT pg_temp.day_endpoint('sqld_good', '10.0.3.1', false, '20 days');
 SELECT pg_temp.day_target('sqld_good', 1, 'elite_440', '20 days');
 SELECT pg_temp.day_target('sqld_good', 2, 'elite_440', '20 days');
-SELECT pg_temp.day_target('sqld_good', 3, NULL, '20 days');
+SELECT pg_temp.day_target('sqld_good', 3, null, '20 days');
 SELECT pg_temp.day_readings('10.0.3.1', 1, 1, '-14 days 12 hours');
 SELECT pg_temp.day_readings('10.0.3.1', 1, 2, '-13 days');
 SELECT pg_temp.day_readings('10.0.3.1', 1, 3, '-1 day 1 hour');
@@ -294,7 +338,8 @@ SELECT admin.change_endpoint(
   collector_id => 'sqlp_a', host => '10.0.3.4', port => 502, framing => 'tcp',
   polled_by_other_system => false, timeout_ms => 1000, max_timeouts => 3, retries => 2,
   busy_backoff_ms => 500, reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
-  interval_ms => 900000, retry_ms => 1800000, copy => false, trailing_crc => false);
+  interval_ms => 900000, retry_ms => 1800000, copy => false, trailing_crc => false
+);
 SELECT pg_temp.day_readings('10.0.3.3', 1, 2, '-1 day 1 hour');
 SELECT pg_temp.day_readings('10.0.3.3', 1, 5, '-1 hour');
 SELECT pg_temp.day_readings('10.0.3.4', 1, 3, '-1 hour');
@@ -316,26 +361,38 @@ CREATE FUNCTION pg_temp.offset_of(day date) RETURNS integer
 LANGUAGE sql AS $$ SELECT day - (now() AT TIME ZONE 'UTC')::date $$;
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s %s %s..%s', endpoint_id, n, first, last), '; '
-                     ORDER BY endpoint_id)
-   FROM (SELECT endpoint_id, count(*) AS n, pg_temp.offset_of(min(day)) AS first,
-                pg_temp.offset_of(max(day)) AS last
-         FROM health.endpoint_days WHERE endpoint_id LIKE 'sqld_%'
-         GROUP BY endpoint_id) d),
+  (SELECT
+    string_agg(
+      format('%s %s %s..%s', endpoint_id, n, first, last), '; '
+      ORDER BY endpoint_id
+    )
+  FROM (SELECT
+    endpoint_id, count(*) AS n, pg_temp.offset_of(min(day)) AS first,
+    pg_temp.offset_of(max(day)) AS last
+  FROM health.endpoint_days
+  WHERE endpoint_id LIKE 'sqld_%'
+  GROUP BY endpoint_id) d),
   'sqld_good 14 -13..0; sqld_moved 14 -13..0; sqld_new 3 -2..0; sqld_other 14 -13..0; '
   || 'sqld_retired 14 -13..0',
   'a row per registered endpoint per UTC day of the last 14, today included, from the day it '
-  || 'was registered');
+  || 'was registered'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s %s %s %s %s %s %s %s %s %s:%s %s', endpoint_id,
-                            pg_temp.offset_of(day), in_service, polled_by_other_system,
-                            units_due, units_answered, readings, missed_reads, failed_reads,
-                            host, port, missed_by_reason),
-                     '; ' ORDER BY endpoint_id, day)
-   FROM health.endpoint_days
-   WHERE endpoint_id LIKE 'sqld_%' AND pg_temp.offset_of(day) IN (-13, -1, 0)
-     AND (endpoint_id = 'sqld_good' OR pg_temp.offset_of(day) <> -13)),
+  (
+    SELECT
+      string_agg(format(
+        '%s %s %s %s %s %s %s %s %s %s:%s %s', endpoint_id,
+        pg_temp.offset_of(day), in_service, polled_by_other_system,
+        units_due, units_answered, readings, missed_reads, failed_reads,
+        host, port, missed_by_reason
+      ),
+      '; ' ORDER BY endpoint_id, day)
+    FROM health.endpoint_days
+    WHERE
+      endpoint_id LIKE 'sqld_%' AND pg_temp.offset_of(day) IN (-13, -1, 0)
+      AND (endpoint_id = 'sqld_good' OR pg_temp.offset_of(day) <> -13)
+  ),
   'sqld_good -13 t f 2 1 2 0 0 10.0.3.1:502 {}; '
   || 'sqld_good -1 t f 2 2 5 2 1 10.0.3.1:502 {"decode": 1, "timeout": 1}; '
   || 'sqld_good 0 t f 2 1 1 0 0 10.0.3.1:502 {}; '
@@ -349,14 +406,19 @@ SELECT pg_temp.is(
   || 'sqld_retired 0 f f 0 0 0 0 0 10.0.3.5:502 {}',
   'per day, the reads at each address the endpoint had while in service that day, the units '
   || 'due (with a profile, not polled by another system) and answering, and its state that '
-  || 'day; the address is as registered now');
+  || 'day; the address is as registered now'
+);
 
-SELECT pg_temp.is(pg_temp.unkeyed_scans('SELECT * FROM health.endpoint_days'), NULL,
-  'the 14 days read readings and missed reads only by index lookups, never by a scan');
+SELECT pg_temp.is(
+  pg_temp.unkeyed_scans('SELECT * FROM health.endpoint_days'), null,
+  'the 14 days read readings and missed reads only by index lookups, never by a scan'
+);
 
-SELECT pg_temp.is(pg_temp.address_lookups('SELECT * FROM health.endpoint_days'),
+SELECT pg_temp.is(
+  pg_temp.address_lookups('SELECT * FROM health.endpoint_days'),
   'missed_reads true, readings true',
   'the 14 days look readings and missed reads up by address and time, read_at bounded in the '
-  || 'index');
+  || 'index'
+);
 
 ROLLBACK;

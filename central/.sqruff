@@ -1,0 +1,19 @@
+# sqruff, the SQL formatter: bin/check-sql runs it in check mode, and with
+# --apply in place. Fix only layout and capitalisation: other rules rewrite
+# code (AL05 deleted a dblink call's column definition list). LT09 is off
+# because it and LT05 undo each other on lines near the length limit.
+# fix_even_unparsable: a statement the postgres dialect cannot parse
+# (SAVEPOINT, CREATE ROLE ... IN ROLE) is left as written, not the whole file.
+[sqruff]
+dialect = postgres
+max_line_length = 100
+rules = layout,capitalisation
+exclude_rules = LT09
+fix_even_unparsable = True
+
+[sqruff:indentation]
+indented_ctes = True
+tab_space_size = 2
+
+[sqruff:rules:capitalisation.keywords]
+capitalisation_policy = upper

@@ -32,8 +32,10 @@ LANGUAGE sql AS $$
 $$;
 
 -- Call jobs.request_job as role, as minkanakku does.
-CREATE FUNCTION pg_temp.request_as(role text, collector text, kind text, meters text[],
-                                   requester text)
+CREATE FUNCTION pg_temp.request_as(
+  role text, collector text, kind text, meters text[],
+  requester text
+)
 RETURNS uuid
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -140,10 +142,14 @@ SELECT pg_temp.meter('SQLREQ-A4', now() + interval '1 day', 'sqltest_req_ep_a', 
 SELECT pg_temp.meter('SQLREQ-B1', '2026-01-01Z', 'sqltest_req_ep_b', 1);
 SELECT pg_temp.meter('SQLREQ-O1', '2026-01-01Z', 'sqltest_req_ep_o', 1);
 SELECT pg_temp.meter('SQLREQ-M1', '2026-01-01Z', 'sqltest_req_ep_b', 2);
-SELECT admin.register_target(endpoint_id => 'sqltest_req_ep_a', unit_id => 5,
-  valid_from => '2026-03-01Z', profile => 'elite_440', interval_ms => NULL, retry_ms => NULL);
-SELECT admin.change_meter(serial => 'SQLREQ-M1', valid_from => '2026-03-01Z',
-  endpoint_id => 'sqltest_req_ep_a', unit_id => 5);
+SELECT admin.register_target(
+  endpoint_id => 'sqltest_req_ep_a', unit_id => 5,
+  valid_from => '2026-03-01Z', profile => 'elite_440', interval_ms => null, retry_ms => null
+);
+SELECT admin.change_meter(
+  serial => 'SQLREQ-M1', valid_from => '2026-03-01Z',
+  endpoint_id => 'sqltest_req_ep_a', unit_id => 5
+);
 
 CREATE TEMP TABLE ids (name text PRIMARY KEY, id uuid);
 CREATE TEMP TABLE snapshots (name text PRIMARY KEY, counts jsonb);
@@ -153,98 +159,175 @@ CREATE TEMP TABLE answers (name text PRIMARY KEY, answer jsonb);
 -- jobs.request_job
 
 INSERT INTO snapshots VALUES ('before', pg_temp.row_counts());
-INSERT INTO ids VALUES ('a', pg_temp.request_as('minkanakku_staff', 'sqltest_req_a',
-  'read_on_demand', ARRAY['SQLREQ-A2', 'SQLREQ-A1'], 'staff:42'));
+INSERT INTO ids VALUES ('a', pg_temp.request_as(
+  'minkanakku_staff', 'sqltest_req_a',
+  'read_on_demand', ARRAY['SQLREQ-A2', 'SQLREQ-A1'], 'staff:42'
+));
 INSERT INTO snapshots VALUES ('after', pg_temp.row_counts());
 
 SELECT pg_temp.is(
-  (SELECT format('%s %s %s %s %s %s %s %s %s %s', s.collector_id, s.kind, s.meters, s.requester,
-                 s.requested_at = now(), s.expires_at = now() + interval '1 hour', s.state,
-                 s.readings, s.missed_reads, coalesce(s.answered_at::text, 'unanswered'))
-   FROM jobs.request_status s WHERE s.request_id = (SELECT id FROM ids WHERE name = 'a')),
+  (SELECT
+    format(
+      '%s %s %s %s %s %s %s %s %s %s', s.collector_id, s.kind, s.meters, s.requester,
+      s.requested_at = now(), s.expires_at = now() + interval '1 hour', s.state,
+      s.readings, s.missed_reads, coalesce(s.answered_at::text, 'unanswered')
+    )
+  FROM jobs.request_status s
+  WHERE s.request_id = (
+    SELECT id FROM ids
+    WHERE name = 'a'
+  )),
   'sqltest_req_a read_on_demand {SQLREQ-A1,SQLREQ-A2} staff:42 t t pending 0 0 unanswered',
-  'a request records the collector, kind, meters and requester, now, and expires in an hour');
+  'a request records the collector, kind, meters and requester, now, and expires in an hour'
+);
 
 SELECT pg_temp.is(
-  pg_temp.count_changes((SELECT counts FROM snapshots WHERE name = 'before'),
-                        (SELECT counts FROM snapshots WHERE name = 'after')),
+  pg_temp.count_changes(
+    (
+      SELECT counts FROM snapshots
+      WHERE name = 'before'
+    ),
+    (
+      SELECT counts FROM snapshots
+      WHERE name = 'after'
+    )
+  ),
   'jobs.request_meters 2, jobs.requests 1',
-  'a request adds its row and its meters, and touches nothing else');
+  'a request adds its row and its meters, and touches nothing else'
+);
 
 SELECT pg_temp.ok(
   pg_temp.request_error('sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-M1'], 'staff:42') = 'ok',
-  'a meter moved to the collector may be requested from it');
+  'a meter moved to the collector may be requested from it'
+);
 
-SELECT pg_temp.is(pg_temp.request_error(c.collector, c.kind, c.meters, c.requester), c.error,
-                  'a request is refused: ' || c.name)
-FROM (VALUES
-  ('another kind', 'sqltest_req_a', 'copy_billing_history', ARRAY['SQLREQ-A1'], 'staff:42',
-   '22023: kind copy_billing_history cannot be requested: only read_on_demand can'),
-  ('no kind', 'sqltest_req_a', NULL, ARRAY['SQLREQ-A1'], 'staff:42',
-   '22023: kind (none) cannot be requested: only read_on_demand can'),
-  ('an unregistered collector', 'sqltest_req_none', 'read_on_demand', ARRAY['SQLREQ-A1'],
-   'staff:42', '22023: collector sqltest_req_none is not registered'),
-  ('no requester', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1'], NULL,
-   '22023: requester must be 1 to 200 characters with no control characters'),
-  ('an empty requester', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1'], '',
-   '22023: requester must be 1 to 200 characters with no control characters'),
-  ('a requester of 201 characters', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1'],
-   repeat('x', 201), '22023: requester must be 1 to 200 characters with no control characters'),
-  ('a requester with a control character', 'sqltest_req_a', 'read_on_demand',
-   ARRAY['SQLREQ-A1'], E'staff\n42',
-   '22023: requester must be 1 to 200 characters with no control characters'),
-  ('no meters', 'sqltest_req_a', 'read_on_demand', '{}'::text[], 'staff:42',
-   '22023: meters must name at least one serial, each once, and no NULL'),
-  ('a NULL list of meters', 'sqltest_req_a', 'read_on_demand', NULL::text[], 'staff:42',
-   '22023: meters must name at least one serial, each once, and no NULL'),
-  ('a NULL meter', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1', NULL], 'staff:42',
-   '22023: meters must name at least one serial, each once, and no NULL'),
-  ('a meter twice', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1', 'SQLREQ-A1'],
-   'staff:42', '22023: meters must name at least one serial, each once, and no NULL'),
-  ('a meter of another collector', 'sqltest_req_a', 'read_on_demand',
-   ARRAY['SQLREQ-A1', 'SQLREQ-B1'], 'staff:42',
-   '22023: meters not polled by collector sqltest_req_a now: SQLREQ-B1'),
-  ('a meter that has moved away', 'sqltest_req_b', 'read_on_demand', ARRAY['SQLREQ-M1'],
-   'staff:42', '22023: meters not polled by collector sqltest_req_b now: SQLREQ-M1'),
-  ('a retired meter', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A3'], 'staff:42',
-   '22023: meters not polled by collector sqltest_req_a now: SQLREQ-A3'),
-  ('a meter not yet in service', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A4'],
-   'staff:42', '22023: meters not polled by collector sqltest_req_a now: SQLREQ-A4'),
-  ('a meter on an endpoint another system polls', 'sqltest_req_a', 'read_on_demand',
-   ARRAY['SQLREQ-O1'], 'staff:42',
-   '22023: meters not polled by collector sqltest_req_a now: SQLREQ-O1'),
-  ('an unregistered meter', 'sqltest_req_a', 'read_on_demand', ARRAY['10.0.0.41'], 'staff:42',
-   '22023: meters not polled by collector sqltest_req_a now: 10.0.0.41')
+SELECT
+  pg_temp.is(
+    pg_temp.request_error(c.collector, c.kind, c.meters, c.requester), c.error,
+    'a request is refused: ' || c.name
+  )
+FROM (
+  VALUES
+  (
+    'another kind', 'sqltest_req_a', 'copy_billing_history', ARRAY['SQLREQ-A1'], 'staff:42',
+    '22023: kind copy_billing_history cannot be requested: only read_on_demand can'
+  ),
+  (
+    'no kind', 'sqltest_req_a', null, ARRAY['SQLREQ-A1'], 'staff:42',
+    '22023: kind (none) cannot be requested: only read_on_demand can'
+  ),
+  (
+    'an unregistered collector', 'sqltest_req_none', 'read_on_demand', ARRAY['SQLREQ-A1'],
+    'staff:42', '22023: collector sqltest_req_none is not registered'
+  ),
+  (
+    'no requester', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1'], null,
+    '22023: requester must be 1 to 200 characters with no control characters'
+  ),
+  (
+    'an empty requester', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1'], '',
+    '22023: requester must be 1 to 200 characters with no control characters'
+  ),
+  (
+    'a requester of 201 characters', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1'],
+    repeat('x', 201), '22023: requester must be 1 to 200 characters with no control characters'
+  ),
+  (
+    'a requester with a control character', 'sqltest_req_a', 'read_on_demand',
+    ARRAY['SQLREQ-A1'], E'staff\n42',
+    '22023: requester must be 1 to 200 characters with no control characters'
+  ),
+  (
+    'no meters', 'sqltest_req_a', 'read_on_demand', '{}'::text[], 'staff:42',
+    '22023: meters must name at least one serial, each once, and no NULL'
+  ),
+  (
+    'a NULL list of meters', 'sqltest_req_a', 'read_on_demand', null::text[], 'staff:42',
+    '22023: meters must name at least one serial, each once, and no NULL'
+  ),
+  (
+    'a NULL meter', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1', null], 'staff:42',
+    '22023: meters must name at least one serial, each once, and no NULL'
+  ),
+  (
+    'a meter twice', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A1', 'SQLREQ-A1'],
+    'staff:42', '22023: meters must name at least one serial, each once, and no NULL'
+  ),
+  (
+    'a meter of another collector', 'sqltest_req_a', 'read_on_demand',
+    ARRAY['SQLREQ-A1', 'SQLREQ-B1'], 'staff:42',
+    '22023: meters not polled by collector sqltest_req_a now: SQLREQ-B1'
+  ),
+  (
+    'a meter that has moved away', 'sqltest_req_b', 'read_on_demand', ARRAY['SQLREQ-M1'],
+    'staff:42', '22023: meters not polled by collector sqltest_req_b now: SQLREQ-M1'
+  ),
+  (
+    'a retired meter', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A3'], 'staff:42',
+    '22023: meters not polled by collector sqltest_req_a now: SQLREQ-A3'
+  ),
+  (
+    'a meter not yet in service', 'sqltest_req_a', 'read_on_demand', ARRAY['SQLREQ-A4'],
+    'staff:42', '22023: meters not polled by collector sqltest_req_a now: SQLREQ-A4'
+  ),
+  (
+    'a meter on an endpoint another system polls', 'sqltest_req_a', 'read_on_demand',
+    ARRAY['SQLREQ-O1'], 'staff:42',
+    '22023: meters not polled by collector sqltest_req_a now: SQLREQ-O1'
+  ),
+  (
+    'an unregistered meter', 'sqltest_req_a', 'read_on_demand', ARRAY['10.0.0.41'], 'staff:42',
+    '22023: meters not polled by collector sqltest_req_a now: 10.0.0.41'
+  )
 ) c (name, collector, kind, meters, requester, error);
 
-SELECT pg_temp.is((SELECT count(*) FROM jobs.requests), 2::bigint,
-  'a refused request records nothing');
+SELECT pg_temp.is(
+  (SELECT count(*) FROM jobs.requests), 2::bigint,
+  'a refused request records nothing'
+);
 
 -- What ingest offers each collector
 
-INSERT INTO ids VALUES ('b', pg_temp.request_as('minkanakku_staff', 'sqltest_req_b',
-  'read_on_demand', ARRAY['SQLREQ-B1'], 'staff:7'));
-INSERT INTO ids VALUES ('m', (SELECT request_id FROM jobs.request_status
-                              WHERE meters = ARRAY['SQLREQ-M1']));
+INSERT INTO ids VALUES ('b', pg_temp.request_as(
+  'minkanakku_staff', 'sqltest_req_b',
+  'read_on_demand', ARRAY['SQLREQ-B1'], 'staff:7'
+));
+INSERT INTO ids VALUES ('m', (
+  SELECT request_id FROM jobs.request_status
+  WHERE meters = ARRAY['SQLREQ-M1']
+));
 -- Asked two hours ago, so expired an hour ago.
-WITH r AS (
-  INSERT INTO jobs.requests (collector_id, kind, requester, requested_at, expires_at)
-  VALUES ('sqltest_req_a', 'read_on_demand', 'staff:42', now() - interval '2 hours',
-          now() - interval '1 hour')
-  RETURNING request_id
-), m AS (
-  INSERT INTO jobs.request_meters SELECT request_id, 'SQLREQ-A1' FROM r
-)
+WITH
+  r AS (
+    INSERT INTO jobs.requests (collector_id, kind, requester, requested_at, expires_at)
+    VALUES (
+      'sqltest_req_a', 'read_on_demand', 'staff:42', now() - interval '2 hours',
+      now() - interval '1 hour'
+    )
+    RETURNING request_id
+  ),
+
+  m AS (
+    INSERT INTO jobs.request_meters SELECT request_id, 'SQLREQ-A1' FROM r
+  )
+
 INSERT INTO ids SELECT 'expired', request_id FROM r;
 
-INSERT INTO answers VALUES ('heartbeat a', pg_temp.ingest_as('collector_sqltest_req_a',
-  pg_temp.batch(:'basic', 'a0000000-0000-4000-8000-000000000001', '[]', '[]')));
-INSERT INTO answers VALUES ('heartbeat b', pg_temp.ingest_as('collector_sqltest_req_b',
-  pg_temp.batch(:'basic', 'b0000000-0000-4000-8000-000000000001', '[]', '[]')));
+INSERT INTO answers VALUES ('heartbeat a', pg_temp.ingest_as(
+  'collector_sqltest_req_a',
+  pg_temp.batch(:'basic', 'a0000000-0000-4000-8000-000000000001', '[]', '[]')
+));
+INSERT INTO answers VALUES ('heartbeat b', pg_temp.ingest_as(
+  'collector_sqltest_req_b',
+  pg_temp.batch(:'basic', 'b0000000-0000-4000-8000-000000000001', '[]', '[]')
+));
 
 SELECT pg_temp.is(
-  (SELECT answer FROM answers WHERE name = 'heartbeat a')
-    - 'first_received_at' - 'batch_id' - 'jobs' - 'config_digest',
+  (
+    SELECT answer FROM answers
+    WHERE name = 'heartbeat a'
+  )
+  - 'first_received_at' - 'batch_id' - 'jobs' - 'config_digest',
   '{"resent": false,
     "readings": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "missed_reads": {"received": 0, "inserted": 0, "duplicate": 0},
@@ -255,165 +338,357 @@ SELECT pg_temp.is(
     "meter_clock_reads": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "probe_reads": {"received": 0, "inserted": 0, "duplicate": 0, "conflicting": 0},
     "fill_results": {"received": 0, "inserted": 0, "duplicate": 0, "unlinked": 0}}'::jsonb,
-  'a heartbeat, a batch with no readings and no missed reads, is accepted');
+  'a heartbeat, a batch with no readings and no missed reads, is accepted'
+);
 
 SELECT pg_temp.is(
-  (SELECT answer -> 'jobs' FROM answers WHERE name = 'heartbeat a'),
-  (SELECT jsonb_agg(pg_temp.job(id) ORDER BY id) FROM ids WHERE name IN ('a', 'm')),
-  'the answer lists the collector''s pending jobs, oldest first, with their meters and expiry');
+  (
+    SELECT answer -> 'jobs' FROM answers
+    WHERE name = 'heartbeat a'
+  ),
+  (
+    SELECT jsonb_agg(pg_temp.job(id) ORDER BY id) FROM ids
+    WHERE name IN ('a', 'm')
+  ),
+  'the answer lists the collector''s pending jobs, oldest first, with their meters and expiry'
+);
 
 SELECT pg_temp.is(
-  (SELECT answer -> 'jobs' FROM answers WHERE name = 'heartbeat b'),
-  jsonb_build_array(pg_temp.job((SELECT id FROM ids WHERE name = 'b'))),
-  'a collector is offered only its own jobs');
+  (
+    SELECT answer -> 'jobs' FROM answers
+    WHERE name = 'heartbeat b'
+  ),
+  jsonb_build_array(pg_temp.job((
+    SELECT id FROM ids
+    WHERE name = 'b'
+  ))),
+  'a collector is offered only its own jobs'
+);
 
 SELECT pg_temp.is(
-  (SELECT state FROM jobs.request_status WHERE request_id = (SELECT id FROM ids WHERE name = 'expired')),
+  (
+    SELECT state FROM jobs.request_status
+    WHERE
+      request_id = (
+        SELECT id FROM ids
+        WHERE name = 'expired'
+      )
+  ),
   'expired'::jobs.state,
-  'a request not answered by its expiry is expired, and is not offered');
+  'a request not answered by its expiry is expired, and is not offered'
+);
 
 SELECT admin.create_collector('sqltest_req_c');
 SELECT pg_temp.ok(
-  NOT (pg_temp.ingest_as('collector_sqltest_req_c',
-         pg_temp.batch(:'basic', 'c0000000-0000-4000-8000-000000000001', '[]', '[]'))
-       ?| ARRAY['jobs', 'unknown_requests']),
-  'the answer to a collector with no pending jobs has no jobs and no unknown requests');
+  NOT (pg_temp.ingest_as(
+    'collector_sqltest_req_c',
+    pg_temp.batch(:'basic', 'c0000000-0000-4000-8000-000000000001', '[]', '[]')
+  )
+  ?| ARRAY['jobs', 'unknown_requests']),
+  'the answer to a collector with no pending jobs has no jobs and no unknown requests'
+);
 
 -- What ingest does with what comes back
 
-INSERT INTO answers VALUES ('answer a', pg_temp.ingest_as('collector_sqltest_req_a',
-  pg_temp.batch(:'basic', 'a0000000-0000-4000-8000-000000000002',
+INSERT INTO answers VALUES ('answer a', pg_temp.ingest_as(
+  'collector_sqltest_req_a',
+  pg_temp.batch(
+    :'basic', 'a0000000-0000-4000-8000-000000000002',
     jsonb_build_array(
-      pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:00:00Z', (SELECT id FROM ids WHERE name = 'a'), '10.0'),
-      pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:15:00Z', NULL, '11.0')),
+      pg_temp.reading(
+        'SQLREQ-A1', 1, '2026-11-10T00:00:00Z', (
+          SELECT id FROM ids
+          WHERE name = 'a'
+        ), '10.0'
+      ),
+      pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:15:00Z', null, '11.0')
+    ),
     jsonb_build_array(
-      pg_temp.missed('SQLREQ-A2', 2, '2026-11-10T00:00:01Z', (SELECT id FROM ids WHERE name = 'a'))))));
+      pg_temp.missed('SQLREQ-A2', 2, '2026-11-10T00:00:01Z', (
+        SELECT id FROM ids
+        WHERE name = 'a'
+      ))
+    )
+  )
+));
 
 SELECT pg_temp.is(
-  (SELECT answer -> 'readings' FROM answers WHERE name = 'answer a'),
+  (
+    SELECT answer -> 'readings' FROM answers
+    WHERE name = 'answer a'
+  ),
   '{"received": 2, "inserted": 2, "duplicate": 0, "conflicting": 0}'::jsonb,
-  'readings for a request are stored as any other');
+  'readings for a request are stored as any other'
+);
 
 SELECT pg_temp.is(
-  (SELECT format('%s %s %s %s', s.state, s.readings, s.missed_reads, s.answered_at = now())
-   FROM jobs.request_status s WHERE s.request_id = (SELECT id FROM ids WHERE name = 'a')),
+  (
+    SELECT format('%s %s %s %s', s.state, s.readings, s.missed_reads, s.answered_at = now())
+    FROM jobs.request_status s
+    WHERE s.request_id = (
+      SELECT id FROM ids
+      WHERE name = 'a'
+    )
+  ),
   'answered 1 1 t',
-  'a request is answered when a reading or missed read for it arrives, and counts them');
+  'a request is answered when a reading or missed read for it arrives, and counts them'
+);
 
 SELECT pg_temp.is(
-  (SELECT string_agg(format('%s %s %s', meter_serial, register_key, read_at), '; ')
-   FROM jobs.request_readings WHERE request_id = (SELECT id FROM ids WHERE name = 'a'))
+  (
+    SELECT string_agg(format('%s %s %s', meter_serial, register_key, read_at), '; ')
+    FROM jobs.request_readings
+    WHERE request_id = (
+      SELECT id FROM ids
+      WHERE name = 'a'
+    )
+  )
   || ' / '
-  || (SELECT string_agg(format('%s %s:%s/%s %s %s', collector_id, endpoint_host, endpoint_port,
-                               unit_id, register_key, read_at), '; ')
-      FROM jobs.request_missed_reads WHERE request_id = (SELECT id FROM ids WHERE name = 'a')),
+  || (SELECT
+    string_agg(format(
+      '%s %s:%s/%s %s %s', collector_id, endpoint_host, endpoint_port,
+      unit_id, register_key, read_at
+    ), '; ')
+  FROM jobs.request_missed_reads
+  WHERE request_id = (
+    SELECT id FROM ids
+    WHERE name = 'a'
+  )),
   'SQLREQ-A1 active_energy_import 2026-11-10 00:00:00+00 / '
   || 'sqltest_req_a 10.0.0.41:502/2 active_energy_import 2026-11-10 00:00:01+00',
-  'the request is linked to its reading and missed read by their keys');
+  'the request is linked to its reading and missed read by their keys'
+);
 
 SELECT pg_temp.is(
-  (SELECT count(*) FROM pg_attribute
-   WHERE attrelid IN ('store.readings'::regclass, 'store.missed_reads'::regclass)
-     AND attname LIKE '%request%'),
+  (
+    SELECT count(*) FROM pg_attribute
+    WHERE
+      attrelid IN ('store.readings'::regclass, 'store.missed_reads'::regclass)
+      AND attname LIKE '%request%'
+  ),
   0::bigint,
-  'raw readings and missed reads carry no request: the link is a row of its own');
+  'raw readings and missed reads carry no request: the link is a row of its own'
+);
 
 SELECT pg_temp.is(
-  (SELECT answer -> 'jobs' FROM answers WHERE name = 'answer a'),
-  jsonb_build_array(pg_temp.job((SELECT id FROM ids WHERE name = 'm'))),
-  'an answered request is no longer offered');
+  (
+    SELECT answer -> 'jobs' FROM answers
+    WHERE name = 'answer a'
+  ),
+  jsonb_build_array(pg_temp.job((
+    SELECT id FROM ids
+    WHERE name = 'm'
+  ))),
+  'an answered request is no longer offered'
+);
 
 SELECT pg_temp.ok(
-  NOT ((SELECT answer FROM answers WHERE name = 'answer a') ? 'unknown_requests'),
-  'an answer with only the collector''s own requests has no unknown requests');
+  NOT ((
+    SELECT answer FROM answers
+    WHERE name = 'answer a'
+  ) ? 'unknown_requests'),
+  'an answer with only the collector''s own requests has no unknown requests'
+);
 
 INSERT INTO snapshots VALUES ('before resends', pg_temp.row_counts());
 
 SELECT pg_temp.is(
-  (SELECT a -> 'readings' || jsonb_build_object('resent', a -> 'resent')
-   FROM pg_temp.ingest_as('collector_sqltest_req_a',
-     pg_temp.batch(:'basic', 'a0000000-0000-4000-8000-000000000002',
-       jsonb_build_array(
-         pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:00:00Z', (SELECT id FROM ids WHERE name = 'a'), '10.0'),
-         pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:15:00Z', NULL, '11.0')),
-       jsonb_build_array(
-         pg_temp.missed('SQLREQ-A2', 2, '2026-11-10T00:00:01Z', (SELECT id FROM ids WHERE name = 'a'))))) a),
+  (
+    SELECT a -> 'readings' || jsonb_build_object('resent', a -> 'resent')
+    FROM pg_temp.ingest_as(
+      'collector_sqltest_req_a',
+      pg_temp.batch(
+        :'basic', 'a0000000-0000-4000-8000-000000000002',
+        jsonb_build_array(
+          pg_temp.reading(
+            'SQLREQ-A1', 1, '2026-11-10T00:00:00Z', (
+              SELECT id FROM ids
+              WHERE name = 'a'
+            ), '10.0'
+          ),
+          pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:15:00Z', null, '11.0')
+        ),
+        jsonb_build_array(
+          pg_temp.missed(
+            'SQLREQ-A2', 2, '2026-11-10T00:00:01Z', (
+              SELECT id FROM ids
+              WHERE name = 'a'
+            )
+          )
+        )
+      )
+    ) a
+  ),
   '{"received": 2, "inserted": 0, "duplicate": 2, "conflicting": 0, "resent": true}'::jsonb,
-  'a resent batch of readings for a request stores nothing twice');
+  'a resent batch of readings for a request stores nothing twice'
+);
 
 SELECT pg_temp.is(
-  pg_temp.ingest_as('collector_sqltest_req_a',
-    pg_temp.batch(:'basic', 'a0000000-0000-4000-8000-000000000003',
+  pg_temp.ingest_as(
+    'collector_sqltest_req_a',
+    pg_temp.batch(
+      :'basic', 'a0000000-0000-4000-8000-000000000003',
       jsonb_build_array(
-        pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:00:00Z', (SELECT id FROM ids WHERE name = 'a'), '10.0')),
-      '[]')) -> 'readings',
+        pg_temp.reading(
+          'SQLREQ-A1', 1, '2026-11-10T00:00:00Z', (
+            SELECT id FROM ids
+            WHERE name = 'a'
+          ), '10.0'
+        )
+      ),
+      '[]'
+    )
+  ) -> 'readings',
   '{"received": 1, "inserted": 0, "duplicate": 1, "conflicting": 0}'::jsonb,
-  'a reading for a request sent again in another batch is a duplicate, not a conflict');
+  'a reading for a request sent again in another batch is a duplicate, not a conflict'
+);
 
 SELECT pg_temp.is(
-  pg_temp.count_changes((SELECT counts FROM snapshots WHERE name = 'before resends'),
-                        pg_temp.row_counts()),
+  pg_temp.count_changes(
+    (
+      SELECT counts FROM snapshots
+      WHERE name = 'before resends'
+    ),
+    pg_temp.row_counts()
+  ),
   'store.batches 1, store.uploads 2',
-  'resending readings for a request adds uploads, and links nothing twice');
+  'resending readings for a request adds uploads, and links nothing twice'
+);
 
 SELECT pg_temp.is(
-  pg_temp.ingest_as('collector_sqltest_req_a',
-    pg_temp.batch(:'basic', 'a0000000-0000-4000-8000-000000000004',
+  pg_temp.ingest_as(
+    'collector_sqltest_req_a',
+    pg_temp.batch(
+      :'basic', 'a0000000-0000-4000-8000-000000000004',
       jsonb_build_array(
-        pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:15:00Z', (SELECT id FROM ids WHERE name = 'm'), '11.0')),
-      '[]')) -> 'readings',
+        pg_temp.reading(
+          'SQLREQ-A1', 1, '2026-11-10T00:15:00Z', (
+            SELECT id FROM ids
+            WHERE name = 'm'
+          ), '11.0'
+        )
+      ),
+      '[]'
+    )
+  ) -> 'readings',
   '{"received": 1, "inserted": 0, "duplicate": 1, "conflicting": 0}'::jsonb,
-  'a stored reading that arrives again carrying a request id is a duplicate, not a conflict');
+  'a stored reading that arrives again carrying a request id is a duplicate, not a conflict'
+);
 
 SELECT pg_temp.is(
-  (SELECT format('%s %s', s.state, s.readings)
-   FROM jobs.request_status s WHERE s.request_id = (SELECT id FROM ids WHERE name = 'm')),
+  (
+    SELECT format('%s %s', s.state, s.readings)
+    FROM jobs.request_status s
+    WHERE s.request_id = (
+      SELECT id FROM ids
+      WHERE name = 'm'
+    )
+  ),
   'answered 1',
-  '... and links the stored reading to that request, which it leaves unchanged');
+  '... and links the stored reading to that request, which it leaves unchanged'
+);
 
 SELECT pg_temp.is(
-  (SELECT format('%s %s', value, batch_id) FROM store.readings
-   WHERE meter_serial = 'SQLREQ-A1' AND read_at = '2026-11-10T00:15:00Z'),
+  (
+    SELECT format('%s %s', value, batch_id) FROM store.readings
+    WHERE meter_serial = 'SQLREQ-A1' AND read_at = '2026-11-10T00:15:00Z'
+  ),
   '11.0 a0000000-0000-4000-8000-000000000002',
-  '... the raw reading keeps the batch that first brought it');
+  '... the raw reading keeps the batch that first brought it'
+);
 
-INSERT INTO answers VALUES ('stray', pg_temp.ingest_as('collector_sqltest_req_a',
-  pg_temp.batch(:'basic', 'a0000000-0000-4000-8000-000000000005',
+INSERT INTO answers VALUES ('stray', pg_temp.ingest_as(
+  'collector_sqltest_req_a',
+  pg_temp.batch(
+    :'basic', 'a0000000-0000-4000-8000-000000000005',
     jsonb_build_array(
-      pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:30:00Z', (SELECT id FROM ids WHERE name = 'b'), '12.0'),
-      pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T00:45:00Z', 'ffffffff-ffff-4fff-8fff-ffffffffffff', '13.0')),
+      pg_temp.reading(
+        'SQLREQ-A1', 1, '2026-11-10T00:30:00Z', (
+          SELECT id FROM ids
+          WHERE name = 'b'
+        ), '12.0'
+      ),
+      pg_temp.reading(
+        'SQLREQ-A1', 1, '2026-11-10T00:45:00Z', 'ffffffff-ffff-4fff-8fff-ffffffffffff', '13.0'
+      )
+    ),
     jsonb_build_array(
-      pg_temp.missed('SQLREQ-A2', 2, '2026-11-10T00:30:01Z', (SELECT id FROM ids WHERE name = 'b'))))));
+      pg_temp.missed('SQLREQ-A2', 2, '2026-11-10T00:30:01Z', (
+        SELECT id FROM ids
+        WHERE name = 'b'
+      ))
+    )
+  )
+));
 
 SELECT pg_temp.is(
-  (SELECT answer -> 'readings' FROM answers WHERE name = 'stray'),
+  (
+    SELECT answer -> 'readings' FROM answers
+    WHERE name = 'stray'
+  ),
   '{"received": 2, "inserted": 2, "duplicate": 0, "conflicting": 0}'::jsonb,
-  'readings carrying another collector''s or an unknown request id are stored');
+  'readings carrying another collector''s or an unknown request id are stored'
+);
 
 SELECT pg_temp.is(
-  (SELECT answer -> 'unknown_requests' FROM answers WHERE name = 'stray'),
-  (SELECT jsonb_agg(i ORDER BY i)
-   FROM unnest(ARRAY[(SELECT id FROM ids WHERE name = 'b'),
-                     'ffffffff-ffff-4fff-8fff-ffffffffffff'::uuid]) i),
-  '... and the answer lists those request ids, once each');
+  (
+    SELECT answer -> 'unknown_requests' FROM answers
+    WHERE name = 'stray'
+  ),
+  (
+    SELECT jsonb_agg(i ORDER BY i)
+    FROM unnest(ARRAY[
+      (
+        SELECT id FROM ids
+        WHERE name = 'b'
+      ),
+      'ffffffff-ffff-4fff-8fff-ffffffffffff'::uuid
+    ]) i
+  ),
+  '... and the answer lists those request ids, once each'
+);
 
 SELECT pg_temp.is(
-  (SELECT format('%s %s %s', s.state, s.readings, s.missed_reads)
-   FROM jobs.request_status s WHERE s.request_id = (SELECT id FROM ids WHERE name = 'b')),
+  (
+    SELECT format('%s %s %s', s.state, s.readings, s.missed_reads)
+    FROM jobs.request_status s
+    WHERE s.request_id = (
+      SELECT id FROM ids
+      WHERE name = 'b'
+    )
+  ),
   'pending 0 0',
-  '... and links nothing to another collector''s request');
+  '... and links nothing to another collector''s request'
+);
 
-SELECT pg_temp.ingest_as('collector_sqltest_req_a',
-  pg_temp.batch(:'basic', 'a0000000-0000-4000-8000-000000000006',
+SELECT pg_temp.ingest_as(
+  'collector_sqltest_req_a',
+  pg_temp.batch(
+    :'basic', 'a0000000-0000-4000-8000-000000000006',
     jsonb_build_array(
-      pg_temp.reading('SQLREQ-A1', 1, '2026-11-10T01:00:00Z', (SELECT id FROM ids WHERE name = 'expired'), '14.0')),
-    '[]'));
+      pg_temp.reading(
+        'SQLREQ-A1', 1, '2026-11-10T01:00:00Z', (
+          SELECT id FROM ids
+          WHERE name = 'expired'
+        ), '14.0'
+      )
+    ),
+    '[]'
+  )
+);
 
 SELECT pg_temp.is(
-  (SELECT format('%s %s', s.state, s.readings)
-   FROM jobs.request_status s WHERE s.request_id = (SELECT id FROM ids WHERE name = 'expired')),
+  (
+    SELECT format('%s %s', s.state, s.readings)
+    FROM jobs.request_status s
+    WHERE s.request_id = (
+      SELECT id FROM ids
+      WHERE name = 'expired'
+    )
+  ),
   'answered 1',
-  'a reading for an expired request still answers it');
+  'a reading for an expired request still answers it'
+);
 
 SELECT pg_temp.is(pg_temp.sqlstate_as(current_user, q), 'P0001', 'refused even to the owner: ' || q)
 FROM unnest(ARRAY[
@@ -489,23 +764,37 @@ FROM sqltest_dblink.dblink('writer', $w$
                           meters => ARRAY['SQLNOTIFY-1'], requester => 'staff:1')
 $w$) AS t (id uuid) \gset
 
-SELECT format('RESET ROLE; SET ROLE collector_sqltest_notify; SELECT api.ingest(%L::jsonb)',
-  pg_temp.batch(:'basic', 'd0000000-0000-4000-8000-000000000001',
-    jsonb_build_array(pg_temp.reading('SQLNOTIFY-1', 1, '2026-11-10T00:00:00Z', :'notify_request', '10.0')),
-    jsonb_build_array(pg_temp.missed('SQLNOTIFY-1', 1, '2026-11-10T00:00:01Z', :'notify_request'))))
-  AS notify_ingest \gset
+SELECT
+  format(
+    'RESET ROLE; SET ROLE collector_sqltest_notify; SELECT api.ingest(%L::jsonb)',
+    pg_temp.batch(
+      :'basic', 'd0000000-0000-4000-8000-000000000001',
+      jsonb_build_array(
+        pg_temp.reading('SQLNOTIFY-1', 1, '2026-11-10T00:00:00Z', :'notify_request', '10.0')
+      ),
+      jsonb_build_array(pg_temp.missed('SQLNOTIFY-1', 1, '2026-11-10T00:00:01Z', :'notify_request'))
+    )
+  )
+    AS notify_ingest
+\gset
 
 SELECT * FROM sqltest_dblink.dblink('writer', :'notify_ingest') AS t (answer jsonb);
 
-SELECT pg_temp.is(pg_temp.notices(1),
-  jsonb_build_array(jsonb_build_object('request_id', :'notify_request'::uuid,
-    'batch_id', 'd0000000-0000-4000-8000-000000000001', 'readings', 1, 'missed_reads', 1)),
-  'a committed batch with readings for a request notifies request_answered once, with what it linked');
+SELECT pg_temp.is(
+  pg_temp.notices(1),
+  jsonb_build_array(jsonb_build_object(
+    'request_id', :'notify_request'::uuid,
+    'batch_id', 'd0000000-0000-4000-8000-000000000001', 'readings', 1, 'missed_reads', 1
+  )),
+  'a committed batch with readings for a request notifies request_answered once, with what it linked'
+);
 
 SELECT * FROM sqltest_dblink.dblink('writer', :'notify_ingest') AS t (answer jsonb);
 
-SELECT pg_temp.is(pg_temp.notices(1), '[]'::jsonb,
-  'a resend that links nothing new notifies nothing');
+SELECT pg_temp.is(
+  pg_temp.notices(1), '[]'::jsonb,
+  'a resend that links nothing new notifies nothing'
+);
 
 SELECT sqltest_dblink.dblink_exec('writer', 'RESET ROLE; DROP ROLE collector_sqltest_notify');
 SELECT sqltest_dblink.dblink_disconnect('writer');
