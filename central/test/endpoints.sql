@@ -220,4 +220,143 @@ SELECT pg_temp.is(
   'sqlp_flaky 0.3000, sqlp_steady 0.3400',
   'the lookback and error rate in force are the ones judged by');
 
+-- health.endpoint_days: times are set from today's UTC midnight, so a day's
+-- reads stay in their day whenever the test runs.
+CREATE FUNCTION pg_temp.t0() RETURNS timestamptz
+LANGUAGE sql AS $$ SELECT (now() AT TIME ZONE 'UTC')::date AT TIME ZONE 'UTC' $$;
+
+CREATE FUNCTION pg_temp.day_endpoint(id text, host text, other boolean, since interval)
+RETURNS bigint
+LANGUAGE sql AS $$
+  SELECT admin.register_endpoint(
+    endpoint_id => id, valid_from => pg_temp.t0() - since, collector_id => 'sqlp_a',
+    host => host, port => 502, framing => 'tcp', polled_by_other_system => other,
+    timeout_ms => 1000, max_timeouts => 3, retries => 2, busy_backoff_ms => 500,
+    reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000, interval_ms => 900000, retry_ms => 1800000)
+$$;
+
+CREATE FUNCTION pg_temp.day_target(id text, unit integer, profile text, since interval)
+RETURNS bigint
+LANGUAGE sql AS $$
+  SELECT admin.register_target(endpoint_id => id, unit_id => unit, valid_from => pg_temp.t0() - since,
+                               profile => profile, interval_ms => NULL, retry_ms => NULL)
+$$;
+
+-- n readings at host:502 and unit by sqlp_a, a second apart from t0 + at.
+CREATE FUNCTION pg_temp.day_readings(host text, unit integer, n integer, at interval)
+RETURNS void
+LANGUAGE sql AS $$
+  INSERT INTO store.readings
+    (meter_serial, register_key, read_at, value, profile, profile_version, endpoint_host,
+     endpoint_port, unit_id, product_code, collector_id, batch_id)
+  SELECT 'SQLD-' || host || '-' || unit, 'active_energy_import',
+         pg_temp.t0() + at + i * interval '1 second', 1, 'elite_440', 2, host, 502, unit,
+         'ELITE440-445', 'sqlp_a', b.bid
+  FROM generate_series(0, n - 1) i
+  JOIN b ON b.collector = 'sqlp_a'
+$$;
+
+-- n missed reads for reason at host:502 and unit by sqlp_a, a second apart from t0 + at.
+CREATE FUNCTION pg_temp.day_missed(host text, unit integer, n integer, at interval,
+                                   reason store.missed_reason)
+RETURNS void
+LANGUAGE sql AS $$
+  INSERT INTO store.missed_reads
+    (meter_serial, register_key, read_at, reason, attempts, profile, profile_version,
+     endpoint_host, endpoint_port, unit_id, collector_id, batch_id)
+  SELECT NULL, 'active_energy_import', pg_temp.t0() + at + i * interval '1 second', reason, 3,
+         'elite_440', 2, host, 502, unit, 'sqlp_a', b.bid
+  FROM generate_series(0, n - 1) i
+  JOIN b ON b.collector = 'sqlp_a'
+$$;
+
+-- good: two units due and one probed, from 20 days ago.
+SELECT pg_temp.day_endpoint('sqld_good', '10.0.3.1', false, '20 days');
+SELECT pg_temp.day_target('sqld_good', 1, 'elite_440', '20 days');
+SELECT pg_temp.day_target('sqld_good', 2, 'elite_440', '20 days');
+SELECT pg_temp.day_target('sqld_good', 3, NULL, '20 days');
+SELECT pg_temp.day_readings('10.0.3.1', 1, 1, '-14 days 12 hours');
+SELECT pg_temp.day_readings('10.0.3.1', 1, 2, '-13 days');
+SELECT pg_temp.day_readings('10.0.3.1', 1, 3, '-1 day 1 hour');
+SELECT pg_temp.day_readings('10.0.3.1', 2, 2, '-1 day 1 hour');
+SELECT pg_temp.day_missed('10.0.3.1', 2, 1, '-1 day 2 hours', 'timeout');
+SELECT pg_temp.day_missed('10.0.3.1', 2, 1, '-1 day 3 hours', 'decode');
+SELECT pg_temp.day_readings('10.0.3.1', 1, 1, '0');
+-- new: registered at noon two days ago, its unit due and never answering.
+SELECT pg_temp.day_endpoint('sqld_new', '10.0.3.2', false, '1 day 12 hours');
+SELECT pg_temp.day_target('sqld_new', 1, 'elite_440', '1 day 12 hours');
+SELECT pg_temp.day_missed('10.0.3.2', 1, 4, '-1 day 1 hour', 'unreachable');
+-- moved: from .3 to .4 at noon yesterday.
+SELECT pg_temp.day_endpoint('sqld_moved', '10.0.3.3', false, '20 days');
+SELECT pg_temp.day_target('sqld_moved', 1, 'elite_440', '20 days');
+SELECT admin.change_endpoint(
+  endpoint_id => 'sqld_moved', valid_from => pg_temp.t0() - interval '12 hours',
+  collector_id => 'sqlp_a', host => '10.0.3.4', port => 502, framing => 'tcp',
+  polled_by_other_system => false, timeout_ms => 1000, max_timeouts => 3, retries => 2,
+  busy_backoff_ms => 500, reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
+  interval_ms => 900000, retry_ms => 1800000, copy => false, trailing_crc => false);
+SELECT pg_temp.day_readings('10.0.3.3', 1, 2, '-1 day 1 hour');
+SELECT pg_temp.day_readings('10.0.3.3', 1, 5, '-1 hour');
+SELECT pg_temp.day_readings('10.0.3.4', 1, 3, '-1 hour');
+-- retired at noon yesterday; what came after is not its.
+SELECT pg_temp.day_endpoint('sqld_retired', '10.0.3.5', false, '20 days');
+SELECT pg_temp.day_target('sqld_retired', 1, 'elite_440', '20 days');
+SELECT admin.retire_target('sqld_retired', 1, pg_temp.t0() - interval '12 hours');
+SELECT admin.retire_endpoint('sqld_retired', pg_temp.t0() - interval '12 hours');
+SELECT pg_temp.day_missed('10.0.3.5', 1, 2, '-1 day 1 hour', 'timeout');
+SELECT pg_temp.day_missed('10.0.3.5', 1, 3, '-1 hour', 'timeout');
+SELECT pg_temp.day_missed('10.0.3.5', 1, 1, '0', 'timeout');
+-- other: read by another system, so nothing is due, though what came is counted.
+SELECT pg_temp.day_endpoint('sqld_other', '10.0.3.6', true, '20 days');
+SELECT pg_temp.day_target('sqld_other', 1, 'elite_440', '20 days');
+SELECT pg_temp.day_missed('10.0.3.6', 1, 2, '-1 day 1 hour', 'timeout');
+
+-- A day as its offset from today, UTC.
+CREATE FUNCTION pg_temp.offset_of(day date) RETURNS integer
+LANGUAGE sql AS $$ SELECT day - (now() AT TIME ZONE 'UTC')::date $$;
+
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s %s..%s', endpoint_id, n, first, last), '; '
+                     ORDER BY endpoint_id)
+   FROM (SELECT endpoint_id, count(*) AS n, pg_temp.offset_of(min(day)) AS first,
+                pg_temp.offset_of(max(day)) AS last
+         FROM health.endpoint_days WHERE endpoint_id LIKE 'sqld_%'
+         GROUP BY endpoint_id) d),
+  'sqld_good 14 -13..0; sqld_moved 14 -13..0; sqld_new 3 -2..0; sqld_other 14 -13..0; '
+  || 'sqld_retired 14 -13..0',
+  'a row per registered endpoint per UTC day of the last 14, today included, from the day it '
+  || 'was registered');
+
+SELECT pg_temp.is(
+  (SELECT string_agg(format('%s %s %s %s %s %s %s %s %s %s:%s %s', endpoint_id,
+                            pg_temp.offset_of(day), in_service, polled_by_other_system,
+                            units_due, units_answered, readings, missed_reads, failed_reads,
+                            host, port, missed_by_reason),
+                     '; ' ORDER BY endpoint_id, day)
+   FROM health.endpoint_days
+   WHERE endpoint_id LIKE 'sqld_%' AND pg_temp.offset_of(day) IN (-13, -1, 0)
+     AND (endpoint_id = 'sqld_good' OR pg_temp.offset_of(day) <> -13)),
+  'sqld_good -13 t f 2 1 2 0 0 10.0.3.1:502 {}; '
+  || 'sqld_good -1 t f 2 2 5 2 1 10.0.3.1:502 {"decode": 1, "timeout": 1}; '
+  || 'sqld_good 0 t f 2 1 1 0 0 10.0.3.1:502 {}; '
+  || 'sqld_moved -1 t f 1 1 5 0 0 10.0.3.4:502 {}; '
+  || 'sqld_moved 0 t f 1 0 0 0 0 10.0.3.4:502 {}; '
+  || 'sqld_new -1 t f 1 0 0 4 4 10.0.3.2:502 {"unreachable": 4}; '
+  || 'sqld_new 0 t f 1 0 0 0 0 10.0.3.2:502 {}; '
+  || 'sqld_other -1 t t 0 0 0 2 2 10.0.3.6:502 {"timeout": 2}; '
+  || 'sqld_other 0 t t 0 0 0 0 0 10.0.3.6:502 {}; '
+  || 'sqld_retired -1 t f 1 0 0 2 2 10.0.3.5:502 {"timeout": 2}; '
+  || 'sqld_retired 0 f f 0 0 0 0 0 10.0.3.5:502 {}',
+  'per day, the reads at each address the endpoint had while in service that day, the units '
+  || 'due (with a profile, not polled by another system) and answering, and its state that '
+  || 'day; the address is as registered now');
+
+SELECT pg_temp.is(pg_temp.unkeyed_scans('SELECT * FROM health.endpoint_days'), NULL,
+  'the 14 days read readings and missed reads only by index lookups, never by a scan');
+
+SELECT pg_temp.is(pg_temp.address_lookups('SELECT * FROM health.endpoint_days'),
+  'missed_reads true, readings true',
+  'the 14 days look readings and missed reads up by address and time, read_at bounded in the '
+  || 'index');
+
 ROLLBACK;

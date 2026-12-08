@@ -316,6 +316,14 @@ Read over an SSH tunnel; nothing is exposed. All of them are as of `now()`.
   Counted on an address and time index, so a run costs the lookback's
   readings, never a scan of all of them. Request latency is in
   `health.endpoint_latency`.
+- `health.endpoint_days`: the same counts per registered endpoint per UTC
+  day of the last 14, today's part included, from the day it was
+  registered, whatever the lookback; with the units due that day (in
+  service, with a profile, the endpoint in service and not polled by
+  another system) and the units with a reading, and whether the endpoint
+  was in service, and polled by another system, for any part of the day.
+  Facts only, with no threshold and no problem kind: `minkanakku` judges
+  which endpoints never answered or stopped.
 - `health.endpoint_reach`: per endpoint silent or erroring, whether it is
   silent, erroring (and not silent), closing connections, and unreachable
   (below), with what each is judged by: one definition, which

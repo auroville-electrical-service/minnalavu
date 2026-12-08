@@ -278,8 +278,9 @@ CREATE TEMP VIEW monitor_roles AS
 SELECT pg_temp.is(
   (SELECT string_agg(c.relname::text, ', ' ORDER BY c.relname)
    FROM pg_class c WHERE c.relnamespace = 'health'::regnamespace AND c.relkind = 'v'),
-  'collector_clocks, collectors, copy_meters, copy_stores, copy_targets, endpoint_latency, '
-  || 'endpoint_reach, endpoint_timeouts, endpoints, energy_drops, meter_clock_offsets, '
+  'collector_clocks, collectors, copy_meters, copy_stores, copy_targets, endpoint_days, '
+  || 'endpoint_latency, endpoint_reach, endpoint_timeouts, endpoints, energy_drops, '
+  || 'meter_clock_offsets, '
   || 'meter_clock_read_conflicts, meter_clock_reads, meter_clock_steps, meter_clocks, '
   || 'meter_firmware, meter_rounds, meters, misplaced_serials, missed_snapshots, place_serials, '
   || 'probed_targets, problem_kinds, problems, stored_entries, stored_entry_conflicts, '
@@ -385,6 +386,7 @@ FROM unnest(ARRAY[
   'SELECT * FROM health.meter_firmware',
   'SELECT * FROM health.energy_drops',
   'SELECT * FROM health.endpoints',
+  'SELECT * FROM health.endpoint_days',
   'SELECT * FROM health.endpoint_latency',
   'SELECT * FROM health.targets',
   'SELECT * FROM health.thresholds',
@@ -596,6 +598,7 @@ FROM unnest(ARRAY[
   'SELECT * FROM health.collector_clocks',
   'SELECT * FROM health.energy_drops',
   'SELECT * FROM health.endpoints',
+  'SELECT * FROM health.endpoint_days',
   'SELECT * FROM health.endpoint_latency',
   'SELECT * FROM store.latency_days',
   'SELECT * FROM store.latency_endpoint_days',
