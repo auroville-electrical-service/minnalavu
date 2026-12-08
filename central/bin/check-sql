@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+if ((BASH_VERSINFO[0] < 5)); then
+  echo "needs bash 5+, found $BASH_VERSION" >&2
+  exit 1
+fi
+set -euo pipefail
+
+# The SQL checks: migrations and tests formatted by sqruff (.sqruff), and
+# migrations linted by squawk (.squawk.toml). Files in .sqruffignore are
+# applied migrations, left as written by both. Prints what would change and
+# exits non-zero if anything would; --apply formats in place instead.
+#   bin/dev central bin/check-sql [--apply]
+apply=false
+case "$*" in
+  "") ;;
+  --apply) apply=true ;;
+  *)
+    printf 'usage: bin/check-sql [--apply]\n' >&2
+    exit 2
+    ;;
+esac
+
+central=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$central"
+
+mapfile -t ignored < <(grep -v -e '^#' -e '^$' .sqruffignore)
+is_ignored() {
+  local f
+  for f in "${ignored[@]}"; do
+    if [[ $1 == "$f" ]]; then return 0; fi
+  done
+  return 1
+}
+
+files=()
+migrations=()
+for f in migrations/*.sql test/*.sql test/lib/*.sql; do
+  if is_ignored "$f"; then continue; fi
+  files+=("$f")
+  # A baseline is the schema every store already holds, never a change to one.
+  if [[ $f == migrations/* && $f != *_baseline.sql ]]; then migrations+=("$f"); fi
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf -- "${tmp:?}"' EXIT
+
+# sqruff's exit status is 1 whether it fixed, found nothing or failed, and
+# its counts leave out files with nothing left to report. So a canary proves
+# it runs with this config: a lowercase keyword and a double space must come
+# back fixed.
+mkdir -p -- "$tmp/canary"
+cp -- .sqruff "$tmp/canary/"
+printf 'SELECT 1  as x;\n' >"$tmp/canary/canary.sql"
+(cd "$tmp/canary" && sqruff fix canary.sql >/dev/null 2>&1) || true
+if [[ $(<"$tmp/canary/canary.sql") != 'SELECT 1 AS x;' ]]; then
+  printf 'sqruff did not format the canary with .sqruff; is it installed?\n' >&2
+  exit 1
+fi
+
+fix() {
+  (cd "$1" && sqruff fix "${files[@]}" >/dev/null 2>&1) || true
+}
+
+# A formatted file is a fixed point; an unformatted one may take two passes
+# (LT05 wraps, then the wrapped lines indent).
+if $apply; then
+  fix "$central"
+  fix "$central"
+  printf 'formatted %d files\n' "${#files[@]}" >&2
+else
+  copy=$tmp/copy
+  mkdir -p -- "$copy/migrations" "$copy/test/lib"
+  cp -- .sqruff .sqruffignore "$copy/"
+  for f in "${files[@]}"; do cp -- "$f" "$copy/$f"; done
+  fix "$copy"
+  status=0
+  for f in "${files[@]}"; do
+    diff -u --label "$f" --label "$f (formatted)" -- "$f" "$copy/$f" || status=1
+  done
+  if ((status != 0)); then
+    printf 'not formatted: run bin/dev central bin/check-sql --apply\n' >&2
+    exit 1
+  fi
+fi
+
+if ((${#migrations[@]} == 0)); then
+  printf 'squawk: no migration to lint (all ignored or a baseline)\n' >&2
+else
+  squawk "${migrations[@]}"
+fi

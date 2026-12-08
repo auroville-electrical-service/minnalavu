@@ -18,7 +18,7 @@ The directory is not named `minnalavu/`, since that is the repo itself.
   pending, and the old files are in git history.
 - `test/*.sql`: the SQL tests, each a transaction that is rolled back; helpers in
   `test/lib/assert.sql`.
-- `bin/`: `migrate`, `load-profiles`, `test`, `dev-db` (dev only),
+- `bin/`: `migrate`, `load-profiles`, `test`, `check-sql`, `dev-db` (dev only),
   `collector-token`, `alert` and `test-alert`.
 
 ## Schemas and roles

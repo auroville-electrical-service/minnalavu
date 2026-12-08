@@ -1,0 +1,12 @@
+# Squawk, the migration linter: bin/check-sql runs it on the migrations
+# not in .sqruffignore.
+# The prefer-* rules are choices this schema makes the other way on purpose:
+# smallint unit IDs, and timestamp without a zone for a meter's own clock.
+excluded_rules = [
+  "prefer-bigint-over-int",
+  "prefer-bigint-over-smallint",
+  "prefer-timestamp-tz",
+]
+# dbmate runs each migration in a transaction.
+assume_in_transaction = true
+pg_version = "18.0"

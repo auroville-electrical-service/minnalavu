@@ -45,6 +45,7 @@ bin/dev simulator mix simulator.run --port 5020 --framing tcp --meter 1:elite_44
 
 docker compose up -d timescale postgrest mailpit   # the central store, for those below
 bin/dev central bin/test               # SQL tests, on a fresh test database
+bin/dev central bin/check-sql          # SQL formatted (sqruff), migrations linted (squawk); --apply formats
 bin/dev central bin/test-alert         # the alert job, against the mailpit mail catcher
 bin/dev central bin/dev-db --apply     # migrate the dev database PostgREST serves
 docker compose up -d postgrest_e2e     # the end-to-end test's own store, then:
@@ -55,7 +56,7 @@ bin/dev . shfmt -d -i 2 -ci bin central/bin contract/bin
 ```
 
 Checks must be clean before every commit: `mix check` (which leaves out the
-end-to-end test), `bun run check`, `bin/test`, `bin/check` in `contract/`, and for a change to a script, `bin/test-alert`,
+end-to-end test), `bun run check`, `bin/test`, `bin/check-sql`, `bin/check` in `contract/`, and for a change to a script, `bin/test-alert`,
 ShellCheck and shfmt; the end-to-end test too for a change to the uplink, the
 contract or `central/`.
 

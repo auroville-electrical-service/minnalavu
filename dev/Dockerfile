@@ -1,6 +1,6 @@
 # Development toolchain for every project in the repo.
 # Pinned: bump the tags when a new stable Elixir/OTP, bun, uv, dbmate,
-# ShellCheck or shfmt ships.
+# ShellCheck, shfmt, sqruff or squawk ships.
 FROM ghcr.io/amacneil/dbmate:2.37.0 AS dbmate
 FROM koalaman/shellcheck:v0.11.0 AS shellcheck
 FROM mvdan/shfmt:v3.12.0 AS shfmt
@@ -27,6 +27,10 @@ RUN ln -s bun /usr/local/bin/bunx
 COPY --from=uv /uv /usr/local/bin/uv
 # Debian's python3, never one uv would download.
 ENV UV_PYTHON_DOWNLOADS=never
+# sqruff (SQL formatter) and squawk (migration linter): central/bin/check-sql.
+# Both are Rust binaries in PyPI wheels; pinned here.
+ENV UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin
+RUN uv tool install sqruff==0.44.0 && uv tool install squawk-cli==2.75.0
 
 RUN mix local.hex --force && mix local.rebar --force
 
