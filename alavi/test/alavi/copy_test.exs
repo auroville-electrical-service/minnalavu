@@ -588,8 +588,10 @@ defmodule Alavi.CopyTest do
       assert_received {:"$gen_cast", {:copy, ^endpoint, {:error, 1, detail}}}
       assert detail =~ "load_survey" and detail =~ "exception, 11"
 
+      day = NaiveDateTime.new!(Date.add(today(), -6), ~T[00:00:00])
+
       assert detail =~
-               ~s([slot: 6, day: ~N[2026-11-30 00:00:00], parameter: "active_energy_import"])
+               ~s([slot: 6, day: #{inspect(day)}, parameter: "active_energy_import"])
 
       assert Store.owed(ctx.tmp_dir, endpoint) == :none
     end
