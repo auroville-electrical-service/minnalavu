@@ -234,7 +234,7 @@ defmodule Alavi.Buffer.Codec do
          {:stored_entry, host, port, unit_id, serial, product_code, profile, version, store,
           meter_time, interval_s, key, {sign, coef, exp}, slot, copied_at, request_id}
        )
-       when store in [:history, :snapshot, :load_survey] do
+       when store in [:history, :snapshot, :load_survey, :max_demand] do
     %StoredEntry{
       endpoint: %{host: host, port: port},
       unit_id: unit_id,

@@ -249,6 +249,34 @@ describe("batchJson stored entries and meter clock reads", () => {
     expect(batch).not.toHaveProperty("meter_clock_reads");
     expect(validate(batch) ? [] : validate.errors).toEqual([]);
   });
+
+  test("a current maximum demand is sent without a slot, and the batch is valid", () => {
+    const demand = {
+      meter: sim445,
+      store: "max_demand",
+      meterTime: "2026-11-08T19:15:00",
+      registerKey: "active_demand_import",
+      value: "12.48",
+      copiedAt: at("4"),
+    } as const;
+    const batch = batchJson({ ...basic, storedEntries: [demand] });
+    expect(batch.stored_entries).toEqual([
+      {
+        endpoint: { host: "10.0.0.21", port: 502 },
+        unit_id: sim445.unitId,
+        meter_serial: sim445.serial,
+        product_code: sim445.productCode,
+        profile: "elite_440",
+        profile_version: sim445.profileVersion,
+        store: "max_demand",
+        meter_time: "2026-11-08T19:15:00",
+        register_key: "active_demand_import",
+        value: "12.48",
+        copied_at: "2026-11-01T00:00:04Z",
+      },
+    ]);
+    expect(validate(batch) ? [] : validate.errors).toEqual([]);
+  });
 });
 
 // The cases are shared with alavi and the server's SQL tests, so every side holds batches to the

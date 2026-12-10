@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   decodeBlock,
   decodeDay,
+  decodeDemand,
   decodeInterval,
   decodeMask,
   decodeStamp,
@@ -27,7 +28,7 @@ const profileAt = (c: { profile: string; profile_version: number }): Copying => 
   return { ...p, meter_clock, stored };
 };
 
-const stampOf = (p: Copying, field: string): Stamp => {
+const stampOf = (p: Copying, field: string): Pick<Stamp, "word_order" | "epoch"> => {
   switch (field) {
     case "meter_clock":
       return p.meter_clock;
@@ -37,13 +38,15 @@ const stampOf = (p: Copying, field: string): Stamp => {
       return p.stored.snapshot.stamp;
     case "load_survey.stamp":
       return p.stored.load_survey.stamp;
+    case "max_demand.stamp":
+      return p.stored.max_demand.stamp;
     default:
       throw new Error(`no stamp ${field}`);
   }
 };
 
 const maskOf = (p: Copying, field: string): { mask: Mask; named: readonly { bit: number; key: string }[] } => {
-  const blockMask = (store: "history" | "snapshot") => {
+  const blockMask = (store: "history" | "snapshot" | "max_demand") => {
     const { mask, registers } = p.stored[store];
     if (!mask) throw new Error(`${p.profile} ${store} has no mask`);
     return {
@@ -56,6 +59,8 @@ const maskOf = (p: Copying, field: string): { mask: Mask; named: readonly { bit:
       return blockMask("history");
     case "snapshot.mask":
       return blockMask("snapshot");
+    case "max_demand.mask":
+      return blockMask("max_demand");
     case "load_survey.mask":
       return {
         mask: p.stored.load_survey.mask,
@@ -131,6 +136,44 @@ describe("decodeBlock", () => {
       { ok: false, error: "wrong_word_count" },
       { ok: false, error: "wrong_word_count" },
     ]);
+  });
+});
+
+describe("decodeDemand", () => {
+  test.each(fixture.max_demand.map((c) => [c.why, c] as const))("%s", (_, c) => {
+    const read = { mask: c.mask_words ?? null, registers: c.registers };
+    expect(decodeDemand(profileAt(c).stored.max_demand, read)).toEqual({
+      ok: true,
+      value: {
+        entries: c.entries.map((e) => ({ registerKey: e.register_key, meterTime: e.meter_time, value: e.value })),
+        unsupported: c.unsupported,
+        unrecorded: c.unrecorded,
+        notFinite: c.not_finite,
+      },
+    });
+  });
+
+  test("mask words where the profile has none, or none where it has one, are refused", () => {
+    const masked = fixture.max_demand.find((c) => c.mask_words);
+    const unmasked = fixture.max_demand.find((c) => !c.mask_words);
+    if (!masked || !unmasked) throw new Error("the fixture's demands moved");
+    const read = (c: typeof masked, mask: readonly number[] | null) =>
+      decodeDemand(profileAt(c).stored.max_demand, { mask, registers: c.registers });
+    expect([read(masked, null), read(unmasked, [0])]).toEqual([
+      { ok: false, error: "wrong_word_count" },
+      { ok: false, error: "wrong_word_count" },
+    ]);
+  });
+
+  test("a stamp of the wrong width is refused, even where the value is a number", () => {
+    const [c] = fixture.max_demand;
+    const [key] = Object.keys(c?.registers ?? {});
+    if (!c || !key) throw new Error("the fixture has no demand case");
+    const registers = { ...c.registers, [key]: { value: [0, 0], stamp: [0, 0, 0] } };
+    expect(decodeDemand(profileAt(c).stored.max_demand, { mask: c.mask_words ?? null, registers })).toEqual({
+      ok: false,
+      error: "wrong_word_count",
+    });
   });
 });
 

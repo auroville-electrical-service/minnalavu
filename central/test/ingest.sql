@@ -58,8 +58,8 @@ SELECT pg_temp.is(
       r.read_at
     ), '; ' ORDER BY r.read_at)
   FROM store.readings r),
-  'sqltest_a elite_440 2 10.0.0.21 502 1 2026-11-01 00:00:00+00; '
-  || 'sqltest_a elite_500 2 10.0.0.21 502 3 2026-11-01 00:00:01+00',
+  'sqltest_a elite_440 3 10.0.0.21 502 1 2026-11-01 00:00:00+00; '
+  || 'sqltest_a elite_500 3 10.0.0.21 502 3 2026-11-01 00:00:01+00',
   'readings keep their profile version, where they came from, and the calling collector'
 );
 
@@ -161,7 +161,7 @@ SELECT pg_temp.ingest_as(
     ),
     '{"path": ["readings"], "value": [{"endpoint": {"host": "10.0.0.30", "port": 502},
        "unit_id": 2, "meter_serial": "SIM-445-0002", "product_code": "ELITE440-445",
-       "profile": "elite_440", "profile_version": 2, "register_key": "active_energy_import",
+       "profile": "elite_440", "profile_version": 3, "register_key": "active_energy_import",
        "timestamp": "2026-11-01T00:00:00Z",
        "value": "0.0"}]}'
   )
@@ -301,23 +301,23 @@ INSERT INTO coded SELECT pg_temp.changed(pg_temp.changed(pg_temp.changed(
 ),
 '{"path": ["readings"], "value": [{"endpoint": {"host": "10.0.0.40", "port": 502},
      "unit_id": 4, "meter_serial": "SIM-445-0004", "product_code": "ELITE440-445",
-     "profile": "elite_440", "profile_version": 2, "register_key": "active_energy_import",
+     "profile": "elite_440", "profile_version": 3, "register_key": "active_energy_import",
      "timestamp": "2026-11-02T00:00:00Z", "value": "0.0"}]}'),
 '{"path": ["missed_reads"], "value": [
      {"endpoint": {"host": "10.0.0.40", "port": 502}, "unit_id": 5, "meter_serial": null,
-      "profile": "elite_440", "profile_version": 2, "register_key": "active_energy_import",
+      "profile": "elite_440", "profile_version": 3, "register_key": "active_energy_import",
       "timestamp": "2026-11-02T00:00:00Z", "reason": "timeout", "exception_code": null,
       "detail": null, "attempts": 3, "raw_words": null},
      {"endpoint": {"host": "10.0.0.40", "port": 502}, "unit_id": 6, "meter_serial": null,
-      "profile": "elite_440", "profile_version": 2, "register_key": "active_energy_import",
+      "profile": "elite_440", "profile_version": 3, "register_key": "active_energy_import",
       "timestamp": "2026-11-02T00:00:00Z", "reason": "timeout", "exception_code": null,
       "detail": null, "attempts": 3, "raw_words": null},
      {"endpoint": {"host": "10.0.0.41", "port": 502}, "unit_id": 5, "meter_serial": "SIM-445-0007",
-      "profile": "elite_440", "profile_version": 2, "register_key": "active_energy_import",
+      "profile": "elite_440", "profile_version": 3, "register_key": "active_energy_import",
       "timestamp": "2026-11-02T00:00:00Z", "reason": "exception", "exception_code": 2,
       "detail": null, "attempts": 3, "raw_words": null},
      {"endpoint": {"host": "10.0.0.42", "port": 502}, "unit_id": 5, "meter_serial": "SIM-445-0007",
-      "profile": "elite_440", "profile_version": 2, "register_key": "active_energy_import",
+      "profile": "elite_440", "profile_version": 3, "register_key": "active_energy_import",
       "timestamp": "2026-11-02T00:00:00Z", "reason": "exception", "exception_code": 2,
       "detail": null, "attempts": 3, "raw_words": null}]}');
 
@@ -543,15 +543,15 @@ INSERT INTO probed SELECT pg_temp.changed(pg_temp.changed(
 ),
 '{"path": ["probe_reads"], "value": [
      {"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 4,
-      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_440", "profile_version": 2,
+      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_440", "profile_version": 3,
       "check": "product_code", "words": [17740, 18772, 17716, 13360, 11572, 13365],
       "reason": null, "exception_code": null, "detail": null},
      {"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 4,
-      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_440", "profile_version": 2,
+      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_440", "profile_version": 3,
       "check": "serial", "words": [21321, 19757, 13364, 13616],
       "reason": null, "exception_code": null, "detail": null},
      {"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 4,
-      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_500", "profile_version": 2,
+      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_500", "profile_version": 3,
       "check": "product_code", "words": null,
       "reason": "exception", "exception_code": 11, "detail": null}]}');
 
@@ -572,11 +572,11 @@ SELECT pg_temp.is(
     ), '; '
     ORDER BY profile, identity_check)
   FROM store.probe_reads),
-  '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_440 2 product_code '
+  '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_440 3 product_code '
   || '{17740,18772,17716,13360,11572,13365} NULL NULL sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0; '
-  || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_440 2 serial {21321,19757,13364,13616} '
+  || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_440 3 serial {21321,19757,13364,13616} '
   || 'NULL NULL sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0; '
-  || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_500 2 product_code NULL exception 11 '
+  || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_500 3 product_code NULL exception 11 '
   || 'sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0',
   'probe reads keep their words or their failure as sent, where and when the probe ran, the '
   || 'calling collector and their batch'
@@ -631,10 +631,10 @@ SELECT pg_temp.is(
     'collector_sqltest_a',
     pg_temp.changed(
       jsonb_set((SELECT batch FROM probed), '{batch_id}', '"a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5"'),
-      '{"path": ["probe_reads", 2, "profile_version"], "value": 3}'
+      '{"path": ["probe_reads", 2, "profile_version"], "value": 4}'
     )
   ),
-  'PT503: batch.probe_reads[2]: profile elite_500 version 3 has no identity loaded in the store',
+  'PT503: batch.probe_reads[2]: profile elite_500 version 4 has no identity loaded in the store',
   'a probe read under a version with no identity loaded is refused with 503'
 );
 
@@ -674,7 +674,7 @@ SELECT pg_temp.is(
     )
   ),
   'PT422: batch rejected: batch.readings[1].register_key is not a register of profile '
-  || 'elite_500 version 2',
+  || 'elite_500 version 3',
   'a reading of a register its profile version does not name is rejected, naming the field'
 );
 
@@ -687,7 +687,7 @@ SELECT pg_temp.is(
     )
   ),
   'PT422: batch rejected: batch.missed_reads[1].register_key is not a register of profile '
-  || 'elite_440 version 2',
+  || 'elite_440 version 3',
   'so is a missed read of one'
 );
 
@@ -696,10 +696,10 @@ SELECT pg_temp.is(
     'collector_sqltest_a',
     pg_temp.changed(
       pg_temp.renamed(:'basic', 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0'),
-      '{"path": ["readings", 0, "profile_version"], "value": 3}'
+      '{"path": ["readings", 0, "profile_version"], "value": 4}'
     )
   ),
-  'PT503: batch.readings[0]: profile elite_440 version 3 is not loaded in the store',
+  'PT503: batch.readings[0]: profile elite_440 version 4 is not loaded in the store',
   'a reading under a profile version not loaded is refused with 503, so the collector sends it again'
 );
 
@@ -711,7 +711,7 @@ SELECT pg_temp.is(
       '{"path": ["missed_reads", 0, "profile"], "value": "elite_999"}'
     )
   ),
-  'PT503: batch.missed_reads[0]: profile elite_999 version 2 is not loaded in the store',
+  'PT503: batch.missed_reads[0]: profile elite_999 version 3 is not loaded in the store',
   'so is a missed read under a profile not loaded'
 );
 
@@ -724,14 +724,14 @@ SELECT pg_temp.is(
   'and nothing of their batches is stored'
 );
 
-SELECT admin.load_profile(jsonb_set(:'p440', '{version}', '3'));
+SELECT admin.load_profile(jsonb_set(:'p440', '{version}', '4'));
 
 SELECT pg_temp.is(
   pg_temp.ingest_as(
     'collector_sqltest_a',
     pg_temp.changed(
       pg_temp.renamed(:'basic', 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0'),
-      '{"path": ["readings", 0, "profile_version"], "value": 3}'
+      '{"path": ["readings", 0, "profile_version"], "value": 4}'
     )
   ) -> 'readings',
   '{"received": 2, "inserted": 0, "duplicate": 1, "conflicting": 1}',
@@ -744,7 +744,7 @@ SELECT pg_temp.is(
     SELECT format('%s %s', profile, profile_version) FROM store.reading_conflicts
     WHERE batch_id = 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0'
   ),
-  'elite_440 3',
+  'elite_440 4',
   'the conflicting reading keeps its profile version'
 );
 
@@ -756,11 +756,11 @@ SELECT pg_temp.ingest_as(
   ),
   '{"path": ["missed_reads"], "value": [
        {"endpoint": {"host": "10.0.0.50", "port": 502}, "unit_id": 1, "meter_serial": "SIM-445-0050",
-        "profile": "elite_440", "profile_version": 3, "register_key": "active_energy_export",
+        "profile": "elite_440", "profile_version": 4, "register_key": "active_energy_export",
         "timestamp": "2026-11-03T00:00:00Z", "reason": "profile_mismatch", "exception_code": null,
         "detail": "product code ELITE440-447", "attempts": 1, "raw_words": null},
        {"endpoint": {"host": "10.0.0.50", "port": 502}, "unit_id": 2, "meter_serial": "SIM-445-0051",
-        "profile": "elite_440", "profile_version": 2, "register_key": "active_energy_import",
+        "profile": "elite_440", "profile_version": 3, "register_key": "active_energy_import",
         "timestamp": "2026-11-03T00:00:00Z", "reason": "decode", "exception_code": null,
         "detail": "NaN", "attempts": 1, "raw_words": [1, 32704]}]}')
 );
@@ -775,7 +775,7 @@ SELECT pg_temp.is(
     )
   FROM store.missed_reads
   WHERE batch_id = 'c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1'),
-  'profile_mismatch elite_440 3 NULL; decode elite_440 2 {1,32704}',
+  'profile_mismatch elite_440 4 NULL; decode elite_440 3 {1,32704}',
   'missed reads keep their profile version, a profile mismatch included, and the raw words '
   || 'no value came of'
 );

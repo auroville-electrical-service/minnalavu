@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "profile": "elite_500",
-  "version": 2,
+  "version": 3,
   "models": [
     "Elite 500"
   ],
@@ -668,6 +668,65 @@
           "key": "apparent_energy_export",
           "unit": "kVAh",
           "kind": "interval",
+          "source": "elite_500-a",
+          "verified_on_device": null
+        }
+      ]
+    },
+    "max_demand": {
+      "stamp": {
+        "type": "u32",
+        "word_order": "high_first",
+        "epoch": "2000-01-01T00:00:00",
+        "source": "elite_500-a",
+        "verified_on_device": null
+      },
+      "registers": [
+        {
+          "key": "active_demand_import",
+          "table": "holding",
+          "address": 327,
+          "stamp_address": 329,
+          "type": "f32",
+          "word_order": "low_first",
+          "unit": "W",
+          "kind": "demand",
+          "source": "elite_500-a",
+          "verified_on_device": null
+        },
+        {
+          "key": "active_demand_export",
+          "table": "holding",
+          "address": 331,
+          "stamp_address": 333,
+          "type": "f32",
+          "word_order": "low_first",
+          "unit": "W",
+          "kind": "demand",
+          "source": "elite_500-a",
+          "verified_on_device": null
+        },
+        {
+          "key": "apparent_demand_import",
+          "table": "holding",
+          "address": 359,
+          "stamp_address": 361,
+          "type": "f32",
+          "word_order": "low_first",
+          "unit": "VA",
+          "kind": "demand",
+          "source": "elite_500-a",
+          "verified_on_device": null
+        },
+        {
+          "key": "apparent_demand_export",
+          "table": "holding",
+          "address": 363,
+          "stamp_address": 365,
+          "type": "f32",
+          "word_order": "low_first",
+          "unit": "VA",
+          "kind": "demand",
           "source": "elite_500-a",
           "verified_on_device": null
         }

@@ -1,4 +1,4 @@
--- meter_stores.history and meter_stores.load_survey, with their conflicts:
+-- meter_stores.history, meter_stores.load_survey and meter_stores.max_demand, with their conflicts:
 -- every quantity of every entry of each store, under a key that never changes.
 
 \ir lib/assert.sql
@@ -33,7 +33,7 @@ SELECT pg_temp.ingest_as('collector_sqltest_ms', :'basic');
 
 SELECT pg_temp.is(
   pg_temp.history_rows(),
-  'SIM-445-0001 active_energy_import 2026-11-01 00:00:00 1234.5 kWh elite_440 2 ELITE440-445 '
+  'SIM-445-0001 active_energy_import 2026-11-01 00:00:00 1234.5 kWh elite_440 3 ELITE440-445 '
   || '2026-11-01 00:00:04+00 sqltest_ms 0',
   'a history entry is shown with its unit, its decode and its copy, and no snapshot or '
   || 'load-survey entry is'
@@ -83,9 +83,9 @@ SELECT pg_temp.is(
       copied_at, collector_id
     ), '; ' ORDER BY value)
   FROM meter_stores.history_conflicts),
-  'SIM-445-0001 active_energy_import 2026-11-01 00:00:00 1234.6 kWh elite_440 2 ELITE440-445 '
+  'SIM-445-0001 active_energy_import 2026-11-01 00:00:00 1234.6 kWh elite_440 3 ELITE440-445 '
   || '2026-11-01 00:00:04+00 sqltest_ms; '
-  || 'SIM-445-0001 active_energy_import 2026-11-01 00:00:00 1234.7 kWh elite_440 2 ELITE440-445 '
+  || 'SIM-445-0001 active_energy_import 2026-11-01 00:00:00 1234.7 kWh elite_440 3 ELITE440-445 '
   || '2026-11-01 00:00:04+00 sqltest_ms',
   'each conflicting history copy is shown with its unit, and no snapshot conflict is'
 );
@@ -108,7 +108,7 @@ $$;
 
 SELECT pg_temp.is(
   pg_temp.load_survey_rows(),
-  'SIM-445-0001 active_energy_import 2026-10-31 23:30:00 1800 0.25 kWh elite_440 2 ELITE440-445 '
+  'SIM-445-0001 active_energy_import 2026-10-31 23:30:00 1800 0.25 kWh elite_440 3 ELITE440-445 '
   || '2026-11-01 00:00:05+00 sqltest_ms 0',
   'a load-survey entry is shown with its interval, its unit, its decode and its copy, and no '
   || 'history or snapshot entry is'
@@ -139,7 +139,7 @@ SELECT pg_temp.is(
       product_code, copied_at, collector_id
     ), '; ')
   FROM meter_stores.load_survey_conflicts),
-  'SIM-445-0001 active_energy_import 2026-10-31 23:30:00 1800 0.26 kWh elite_440 2 ELITE440-445 '
+  'SIM-445-0001 active_energy_import 2026-10-31 23:30:00 1800 0.26 kWh elite_440 3 ELITE440-445 '
   || '2026-11-01 00:00:05+00 sqltest_ms',
   'each conflicting load-survey copy is shown with its interval and unit, and no history or '
   || 'snapshot conflict is'
@@ -168,7 +168,7 @@ SELECT
   q.version, 'any', 1, now(), '10.0.0.70', 502, 1, 'sqltest_ms_all',
   'b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0'
 FROM store.profile_stored q
-WHERE q.version = 2;
+WHERE q.version = 3;
 
 SELECT pg_temp.is(
   (
@@ -214,8 +214,23 @@ SELECT pg_temp.is(
       ORDER BY 'ALL-' || profile, register_key
     )
   FROM store.profile_stored
-  WHERE version = 2 AND store = 'load_survey'),
+  WHERE version = 3 AND store = 'load_survey'),
   'every load-survey quantity of each profile is shown, once'
+);
+
+SELECT pg_temp.is(
+  (SELECT
+    string_agg(
+      format('%s %s %s', meter_serial, register_key, unit), ', '
+      ORDER BY meter_serial, register_key
+    )
+  FROM meter_stores.max_demand
+  WHERE meter_serial LIKE 'ALL-%'),
+  'ALL-elite_440 active_demand_export kW, ALL-elite_440 active_demand_import kW, '
+  || 'ALL-elite_440 apparent_demand_export kVA, ALL-elite_440 apparent_demand_import kVA, '
+  || 'ALL-elite_500 active_demand_export W, ALL-elite_500 active_demand_import W, '
+  || 'ALL-elite_500 apparent_demand_export VA, ALL-elite_500 apparent_demand_import VA',
+  'every maximum demand of each profile is shown, once, in its own power unit'
 );
 
 SELECT pg_temp.is(
@@ -235,6 +250,17 @@ SELECT pg_temp.is(
   null,
   'a meter''s month of one load-survey quantity is found on an index, never by a scan of the '
   || 'entries'
+);
+
+SELECT pg_temp.is(
+  pg_temp.unkeyed_scans(
+    $$SELECT * FROM meter_stores.max_demand
+      WHERE meter_serial = 'SIM-445-0001' AND register_key = 'active_demand_import'
+        AND meter_time >= '2026-10-01' AND meter_time < '2026-11-01'$$
+  ),
+  null,
+  'a meter''s maximum demands in a billing period are found on an index, never by a scan of '
+  || 'the entries'
 );
 
 ROLLBACK;

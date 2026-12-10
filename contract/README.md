@@ -31,11 +31,15 @@ What the collector and the server share. Nothing else is shared between them.
   u16 registers that must read a given `value`, or the survey is not
   copied. The 500 requires its logger selector to show Logger-1 and its
   load-survey energy to be kept per interval, not cumulative. These are
-  read, never written. Each stored quantity has a unit and a kind:
+  read, never written. `max_demand` is the meter's current maximum demand
+  per quantity, read with no selector: each register has its own
+  `stamp_address`, the meter's local time of that maximum, decoded as its
+  `stamp` says, and a stamp of 0 means none is recorded. Each stored quantity has a unit and a kind:
   history and snapshot energies are `cumulative`, load-survey energies
-  `interval` (energy in that interval alone), and the store's catalog
-  refuses a `cumulative` quantity in the load survey and an `interval` one
-  anywhere else, so per-interval energy is never differenced as a meter
+  `interval` (energy in that interval alone), maximum demands `demand`, and
+  the store's catalog refuses a `cumulative` quantity in the load survey, an
+  `interval` one anywhere else, and a `demand` one anywhere but
+  `max_demand`, so per-interval energy is never differenced as a meter
   reading. A net figure is never a stored quantity.
 - `latency/buckets.v*.json`: the bounds of the request latency histogram's
   buckets, upper bounds in milliseconds, one file per version. A version never
@@ -102,8 +106,9 @@ What the collector and the server share. Nothing else is shared between them.
   snapshot entries as read, with the entries they must give and the
   registers that are unsupported or not finite; and load-survey days, with
   each interval's meter time and value, those not finite and, on the current
-  day, those not yet ended by the meter's clock; and words that must give no
-  value. Every implementation that copies stored entries must give each.
+  day, those not yet ended by the meter's clock; maximum demands as read,
+  each with its own stamp, giving entries and those unsupported, unrecorded
+  (stamp 0) or not finite; and words that must give no value. Every implementation that copies stored entries must give each.
   `firmware-names.v1.json` gives, under each profile, what is read for the
   names, and words with the text each must decode to or the reason it must be
   refused. Every implementation that reads names must give each.
@@ -170,15 +175,17 @@ Percentiles are the store's to compute, never sent. Ingest keys an entry on
 A batch may also carry `stored_entries`: quantities copied from the entries a
 meter stores, one item per quantity per entry. An item names the meter as a
 reading does (`endpoint`, `unit_id`, `meter_serial`, `product_code`,
-`profile`, `profile_version`), the `store` (`history`, `snapshot` or
-`load_survey`), the entry's stamp `meter_time`, the `register_key` in that
+`profile`, `profile_version`), the `store` (`history`, `snapshot`,
+`load_survey` or `max_demand`), the entry's stamp `meter_time`, the `register_key` in that
 store's section of the profile, and its `value`, a decimal string as on a
 reading. `meter_time` is the meter's own local time with no zone or offset
 (`2026-11-01T00:00:00`), since the meter keeps none; a load-survey item adds
 `interval_s`, the interval's length, and its `meter_time` is the interval's
-start, and no other item has one. `slot` is the selector value the entry
-was read at, evidence only, and `copied_at` the collector's clock when the
-reply arrived. A quantity the meter reads as NaN is not sent. Ingest keys
+start, and no other item has one; a maximum demand's is the time of that
+maximum, so a demand that rises within a month is a new entry, and a reader
+takes the latest in each billing period. `slot` is the selector value the
+entry was read at, evidence only, absent on a current maximum demand, which
+has none; `copied_at` is the collector's clock when the reply arrived. A quantity the meter reads as NaN is not sent. Ingest keys
 an item on (`meter_serial`, `store`, `register_key`, `meter_time`), never the
 slot. A batch may also carry `meter_clock_reads`: the meter's clock
 (`meter_time`, decoded under the profile version's `meter_clock`) and the

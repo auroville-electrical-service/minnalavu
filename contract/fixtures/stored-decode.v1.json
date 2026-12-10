@@ -1,10 +1,10 @@
 {
   "format": "stored-decode/1",
-  "description": "Raw words, in register-address order as read from the meter, and what each must decode to under a profile's meter_clock and stored sections. Computed independently of either collector by contract/tools/stored_decode.py, which decodes values as register_decode.py does. A stamp is an unsigned 32-bit count of seconds since the profile's epoch, in the stamp's word order, and decodes to a local date-time with no zone (YYYY-MM-DDTHH:MM:SS): the meter's own clock, never corrected. A mask is an unsigned integer in its word order; bit n set means the entry with mask_bit n (history, snapshot) or parameter number n (load survey) is supported. named lists the set bits the profile names, unnamed the set bits it does not, which are never read. blocks: a history or snapshot entry as read after its selector write: the stamp, the mask where the profile has one, and each register's words. Each register whose mask bit is clear is unsupported, whatever its words; each other register decodes to an entry, or is not_finite when its words are a NaN or an infinity, which is no value. load_survey: one parameter of one day, as read after both selector writes: the day's stamp, the interval in minutes and the day's values, two words each, from the first interval of the day. Interval i starts at the day's stamp plus i intervals, and that start is its meter_time. Where the meter's clock is given (the current day), an interval has ended when its end is no later than that clock, and values holds the ended intervals only, as many as whole intervals fit between the day's stamp and the clock (none before the stamp, the whole day at most): an Elite 500 refuses a read past the interval in progress with exception 02. Every ended interval is an entry; the day's other intervals, not read, are counted in not_ended. Any other number of values is wrong_word_count. Values are decimal strings as in register-decode.v1.json, and their unit and kind are the profile entry's. no_value: words that must give no value at all, with the error. Every implementation that copies stored entries must give every result and refuse every no_value. Changing an expected value changes what may be billed.",
+  "description": "Raw words, in register-address order as read from the meter, and what each must decode to under a profile's meter_clock and stored sections. Computed independently of either collector by contract/tools/stored_decode.py, which decodes values as register_decode.py does. A stamp is an unsigned 32-bit count of seconds since the profile's epoch, in the stamp's word order, and decodes to a local date-time with no zone (YYYY-MM-DDTHH:MM:SS): the meter's own clock, never corrected. A mask is an unsigned integer in its word order; bit n set means the entry with mask_bit n (history, snapshot) or parameter number n (load survey) is supported. named lists the set bits the profile names, unnamed the set bits it does not, which are never read. blocks: a history or snapshot entry as read after its selector write: the stamp, the mask where the profile has one, and each register's words. Each register whose mask bit is clear is unsupported, whatever its words; each other register decodes to an entry, or is not_finite when its words are a NaN or an infinity, which is no value. load_survey: one parameter of one day, as read after both selector writes: the day's stamp, the interval in minutes and the day's values, two words each, from the first interval of the day. Interval i starts at the day's stamp plus i intervals, and that start is its meter_time. max_demand: each quantity's maximum demand as read, with no selector: the mask where the profile has one, and per register its value's words and its own stamp's words, the meter's local time of that maximum. A register whose mask bit is clear is unsupported; one whose stamp is 0, tested on the raw count before the epoch is added, is unrecorded, whatever its value; any other is an entry stamped at its own time, or not_finite. Where the meter's clock is given (the current day), an interval has ended when its end is no later than that clock, and values holds the ended intervals only, as many as whole intervals fit between the day's stamp and the clock (none before the stamp, the whole day at most): an Elite 500 refuses a read past the interval in progress with exception 02. Every ended interval is an entry; the day's other intervals, not read, are counted in not_ended. Any other number of values is wrong_word_count. Values are decimal strings as in register-decode.v1.json, and their unit and kind are the profile entry's. no_value: words that must give no value at all, with the error. Every implementation that copies stored entries must give every result and refuse every no_value. Changing an expected value changes what may be billed.",
   "stamps": [
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "meter_clock",
       "raw_words": [
         0,
@@ -15,7 +15,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "meter_clock",
       "raw_words": [
         872,
@@ -26,7 +26,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "meter_clock",
       "raw_words": [
         65535,
@@ -37,7 +37,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "history.stamp",
       "raw_words": [
         39936,
@@ -48,7 +48,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "history.stamp",
       "raw_words": [
         48835,
@@ -59,7 +59,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "snapshot.stamp",
       "raw_words": [
         49024,
@@ -70,7 +70,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.stamp",
       "raw_words": [
         28160,
@@ -80,8 +80,19 @@
       "why": "a load-survey day"
     },
     {
+      "profile": "elite_440",
+      "profile_version": 3,
+      "field": "max_demand.stamp",
+      "raw_words": [
+        58676,
+        18709
+      ],
+      "meter_time": "2026-11-08T19:15:00",
+      "why": "the time of a maximum, low word first"
+    },
+    {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "meter_clock",
       "raw_words": [
         0,
@@ -92,7 +103,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "meter_clock",
       "raw_words": [
         12937,
@@ -103,7 +114,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "meter_clock",
       "raw_words": [
         65535,
@@ -114,7 +125,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "history.stamp",
       "raw_words": [
         12921,
@@ -125,7 +136,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "history.stamp",
       "raw_words": [
         12880,
@@ -136,7 +147,18 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
+      "field": "max_demand.stamp",
+      "raw_words": [
+        12931,
+        34484
+      ],
+      "meter_time": "2026-11-08T19:15:00",
+      "why": "the time of a maximum, high word first"
+    },
+    {
+      "profile": "elite_500",
+      "profile_version": 3,
       "field": "snapshot.stamp",
       "raw_words": [
         12871,
@@ -147,7 +169,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.stamp",
       "raw_words": [
         12937,
@@ -160,7 +182,7 @@
   "masks": [
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "history.mask",
       "raw_words": [
         1011
@@ -204,7 +226,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "snapshot.mask",
       "raw_words": [
         3843
@@ -240,7 +262,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "history.mask",
       "raw_words": [
         15
@@ -263,7 +285,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.mask",
       "raw_words": [
         771,
@@ -304,7 +326,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.mask",
       "raw_words": [
         1,
@@ -324,8 +346,41 @@
       "why": "power factor and the pulse counters: unnamed"
     },
     {
+      "profile": "elite_440",
+      "profile_version": 3,
+      "field": "max_demand.mask",
+      "raw_words": [
+        1011
+      ],
+      "named": [
+        {
+          "bit": 0,
+          "register_key": "active_demand_import"
+        },
+        {
+          "bit": 1,
+          "register_key": "active_demand_export"
+        },
+        {
+          "bit": 8,
+          "register_key": "apparent_demand_import"
+        },
+        {
+          "bit": 9,
+          "register_key": "apparent_demand_export"
+        }
+      ],
+      "unnamed": [
+        4,
+        5,
+        6,
+        7
+      ],
+      "why": "a 445's demands: the reactive ones (4 to 7) are unnamed"
+    },
+    {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.mask",
       "raw_words": [
         0,
@@ -358,7 +413,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.mask",
       "raw_words": [
         0,
@@ -421,7 +476,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.mask",
       "raw_words": [
         32768,
@@ -444,7 +499,7 @@
   "blocks": [
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "store": "history",
       "stamp_words": [
         39936,
@@ -539,7 +594,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "store": "snapshot",
       "stamp_words": [
         49024,
@@ -617,7 +672,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "store": "history",
       "stamp_words": [
         59009,
@@ -691,7 +746,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "store": "history",
       "stamp_words": [
         12921,
@@ -798,7 +853,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "store": "snapshot",
       "stamp_words": [
         12937,
@@ -907,7 +962,7 @@
   "load_survey": [
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "parameter": 1,
       "register_key": "active_energy_export",
       "stamp_words": [
@@ -1072,7 +1127,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "parameter": 27,
       "register_key": "frequency",
       "stamp_words": [
@@ -1379,7 +1434,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "parameter": 0,
       "register_key": "active_energy_import",
       "stamp_words": [
@@ -1434,7 +1489,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "parameter": 19,
       "register_key": "voltage_average",
       "stamp_words": [
@@ -1477,7 +1532,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "parameter": 4,
       "register_key": "active_energy_import",
       "stamp_words": [
@@ -1786,7 +1841,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "parameter": 9,
       "register_key": "apparent_energy_import",
       "stamp_words": [
@@ -1823,7 +1878,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "parameter": 4,
       "register_key": "active_energy_import",
       "stamp_words": [
@@ -1845,10 +1900,279 @@
       "why": "the current day before its first interval ends: nothing read, nothing an entry"
     }
   ],
+  "max_demand": [
+    {
+      "profile": "elite_440",
+      "profile_version": 3,
+      "mask_words": [
+        771
+      ],
+      "registers": {
+        "active_demand_import": {
+          "value": [
+            44564,
+            16711
+          ],
+          "stamp": [
+            58676,
+            18709
+          ]
+        },
+        "active_demand_export": {
+          "value": [
+            52429,
+            16460
+          ],
+          "stamp": [
+            47064,
+            18726
+          ]
+        },
+        "apparent_demand_import": {
+          "value": [
+            26214,
+            16734
+          ],
+          "stamp": [
+            58676,
+            18709
+          ]
+        },
+        "apparent_demand_export": {
+          "value": [
+            0,
+            0
+          ],
+          "stamp": [
+            0,
+            0
+          ]
+        }
+      },
+      "entries": [
+        {
+          "register_key": "active_demand_import",
+          "meter_time": "2026-11-08T19:15:00",
+          "value": "12.48"
+        },
+        {
+          "register_key": "active_demand_export",
+          "meter_time": "2026-11-21T13:30:00",
+          "value": "3.2"
+        },
+        {
+          "register_key": "apparent_demand_import",
+          "meter_time": "2026-11-08T19:15:00",
+          "value": "13.9"
+        }
+      ],
+      "unsupported": [],
+      "unrecorded": [
+        "apparent_demand_export"
+      ],
+      "not_finite": [],
+      "why": "a 440's demands, each at its own time; an export never recorded has stamp 0 and is unrecorded"
+    },
+    {
+      "profile": "elite_440",
+      "profile_version": 3,
+      "mask_words": [
+        3
+      ],
+      "registers": {
+        "active_demand_import": {
+          "value": [
+            0,
+            32704
+          ],
+          "stamp": [
+            11396,
+            18739
+          ]
+        },
+        "active_demand_export": {
+          "value": [
+            0,
+            32704
+          ],
+          "stamp": [
+            0,
+            0
+          ]
+        },
+        "apparent_demand_import": {
+          "value": [
+            0,
+            16740
+          ],
+          "stamp": [
+            1824,
+            18741
+          ]
+        },
+        "apparent_demand_export": {
+          "value": [
+            0,
+            16320
+          ],
+          "stamp": [
+            5424,
+            18741
+          ]
+        }
+      },
+      "entries": [],
+      "unsupported": [
+        "apparent_demand_import",
+        "apparent_demand_export"
+      ],
+      "unrecorded": [
+        "active_demand_export"
+      ],
+      "not_finite": [
+        "active_demand_import"
+      ],
+      "why": "a clear mask bit is unsupported whatever its words; a stamp of 0 is unrecorded before its NaN is looked at"
+    },
+    {
+      "profile": "elite_500",
+      "profile_version": 3,
+      "registers": {
+        "active_demand_import": {
+          "value": [
+            0,
+            17987
+          ],
+          "stamp": [
+            12931,
+            34484
+          ]
+        },
+        "active_demand_export": {
+          "value": [
+            22528,
+            17736
+          ],
+          "stamp": [
+            12948,
+            22872
+          ]
+        },
+        "apparent_demand_import": {
+          "value": [
+            25344,
+            18009
+          ],
+          "stamp": [
+            12931,
+            34484
+          ]
+        },
+        "apparent_demand_export": {
+          "value": [
+            0,
+            0
+          ],
+          "stamp": [
+            0,
+            0
+          ]
+        }
+      },
+      "entries": [
+        {
+          "register_key": "active_demand_import",
+          "meter_time": "2026-11-08T19:15:00",
+          "value": "12480"
+        },
+        {
+          "register_key": "active_demand_export",
+          "meter_time": "2026-11-21T13:30:00",
+          "value": "3205.5"
+        },
+        {
+          "register_key": "apparent_demand_import",
+          "meter_time": "2026-11-08T19:15:00",
+          "value": "13912.75"
+        }
+      ],
+      "unsupported": [],
+      "unrecorded": [
+        "apparent_demand_export"
+      ],
+      "not_finite": [],
+      "why": "a 500's demands in W and VA, high-first stamps from 2000; no mask in the profile"
+    },
+    {
+      "profile": "elite_500",
+      "profile_version": 3,
+      "registers": {
+        "active_demand_import": {
+          "value": [
+            0,
+            32640
+          ],
+          "stamp": [
+            12960,
+            52740
+          ]
+        },
+        "active_demand_export": {
+          "value": [
+            0,
+            0
+          ],
+          "stamp": [
+            12960,
+            51840
+          ]
+        },
+        "apparent_demand_import": {
+          "value": [
+            0,
+            32704
+          ],
+          "stamp": [
+            12960,
+            52740
+          ]
+        },
+        "apparent_demand_export": {
+          "value": [
+            0,
+            0
+          ],
+          "stamp": [
+            12960,
+            51840
+          ]
+        }
+      },
+      "entries": [
+        {
+          "register_key": "active_demand_export",
+          "meter_time": "2026-12-01T00:00:00",
+          "value": "0"
+        },
+        {
+          "register_key": "apparent_demand_export",
+          "meter_time": "2026-12-01T00:00:00",
+          "value": "0"
+        }
+      ],
+      "unsupported": [],
+      "unrecorded": [],
+      "not_finite": [
+        "active_demand_import",
+        "apparent_demand_import"
+      ],
+      "why": "an infinity or a NaN under a stamp is not_finite; a zero demand with a stamp is an entry"
+    }
+  ],
   "no_value": [
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "meter_clock",
       "raw_words": [
         1
@@ -1858,7 +2182,30 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
+      "field": "max_demand.stamp",
+      "raw_words": [
+        0,
+        0,
+        0
+      ],
+      "error": "wrong_word_count",
+      "why": "three words for a demand's stamp"
+    },
+    {
+      "profile": "elite_440",
+      "profile_version": 3,
+      "field": "max_demand.mask",
+      "raw_words": [
+        1011,
+        0
+      ],
+      "error": "wrong_word_count",
+      "why": "two words for a u16 mask"
+    },
+    {
+      "profile": "elite_500",
+      "profile_version": 3,
       "field": "history.stamp",
       "raw_words": [
         0,
@@ -1870,7 +2217,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "history.mask",
       "raw_words": [
         0,
@@ -1881,7 +2228,7 @@
     },
     {
       "profile": "elite_500",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.mask",
       "raw_words": [
         0,
@@ -1892,7 +2239,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.interval",
       "raw_words": [
         0
@@ -1902,7 +2249,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.interval",
       "raw_words": [
         7
@@ -1912,7 +2259,7 @@
     },
     {
       "profile": "elite_440",
-      "profile_version": 2,
+      "profile_version": 3,
       "field": "load_survey.values",
       "raw_words": [
         0,

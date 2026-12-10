@@ -222,7 +222,7 @@ const storedFixture = z.strictObject({
   stamps: z.array(
     z.strictObject({
       ...head,
-      field: z.enum(["meter_clock", "history.stamp", "snapshot.stamp", "load_survey.stamp"]),
+      field: z.enum(["meter_clock", "history.stamp", "snapshot.stamp", "load_survey.stamp", "max_demand.stamp"]),
       raw_words: words,
       meter_time: localTime,
       why: z.string(),
@@ -231,7 +231,7 @@ const storedFixture = z.strictObject({
   masks: z.array(
     z.strictObject({
       ...head,
-      field: z.enum(["history.mask", "snapshot.mask", "load_survey.mask"]),
+      field: z.enum(["history.mask", "snapshot.mask", "load_survey.mask", "max_demand.mask"]),
       raw_words: words,
       named: z.array(z.strictObject({ bit: z.int(), register_key: z.string() })),
       unnamed: z.array(z.int()),
@@ -265,6 +265,18 @@ const storedFixture = z.strictObject({
       entries: z.array(z.strictObject({ meter_time: localTime, value: z.string() })),
       not_finite: z.array(localTime),
       not_ended: z.int(),
+      why: z.string(),
+    }),
+  ),
+  max_demand: z.array(
+    z.strictObject({
+      ...head,
+      mask_words: words.optional(),
+      registers: z.record(z.string(), z.strictObject({ value: words, stamp: words })),
+      entries: z.array(z.strictObject({ register_key: z.string(), meter_time: localTime, value: z.string() })),
+      unsupported: z.array(z.string()),
+      unrecorded: z.array(z.string()),
+      not_finite: z.array(z.string()),
       why: z.string(),
     }),
   ),

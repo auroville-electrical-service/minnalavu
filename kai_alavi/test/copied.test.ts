@@ -5,6 +5,8 @@ import {
   dayEntries,
   decodeBlock,
   decodeDay,
+  decodeDemand,
+  demandEntries,
   type IdentifiedMeter,
   meterClockRead,
 } from "../src/index";
@@ -100,6 +102,50 @@ describe("dayEntries", () => {
     expect(json).toMatchObject({
       stored_entries: entries.map(() => expect.objectContaining({ store: "load_survey", interval_s: c.interval_s })),
     });
+  });
+});
+
+describe("demandEntries", () => {
+  test("one stored entry per recorded demand, at its own time of maximum, with no slot", () => {
+    const c = fixture.max_demand.find((d) => d.entries.length > 0 && d.unrecorded.length > 0);
+    if (!c) throw new Error("the fixture has no demand case with an unrecorded channel");
+    const decoded = decodeDemand(sections(c.profile).stored.max_demand, {
+      mask: c.mask_words ?? null,
+      registers: c.registers,
+    });
+    if (!decoded.ok) throw new Error(decoded.error);
+    const entries = demandEntries(meter(c.profile), at, decoded.value);
+    expect(entries).toEqual(
+      c.entries.map((e) => ({
+        meter: meter(c.profile),
+        store: "max_demand",
+        registerKey: e.register_key,
+        meterTime: e.meter_time,
+        value: e.value,
+        copiedAt: at,
+      })),
+    );
+    const json = batchJson({
+      id: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+      sentAt: at,
+      clock: { source: "unsynced", lastSyncAt: null },
+      backlog: {
+        events: 1,
+        bytes: 1,
+        batches: 1,
+        oldest: null,
+        maxBytes: 1,
+        refused: 0,
+        discardedFiles: 0,
+        quarantined: 0,
+      },
+      readings: [],
+      missedReads: [],
+      storedEntries: entries,
+    });
+    expect(json.stored_entries?.map((e) => ["slot" in e, "interval_s" in e, e.store])).toEqual(
+      entries.map(() => [false, false, "max_demand"]),
+    );
   });
 });
 

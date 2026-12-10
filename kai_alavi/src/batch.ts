@@ -81,24 +81,33 @@ interface CopiedEntry {
   readonly meterTime: string;
   /** A decimal string, never a number. */
   readonly value: string;
-  /** The selector value the entry was read at: evidence only, never the entry's identity. */
-  readonly slot: number;
   /** The collector's clock when the reply arrived. */
   readonly copiedAt: Date;
 }
 
-interface DatedEntry extends CopiedEntry {
+interface SelectedEntry extends CopiedEntry {
+  /** The selector value the entry was read at: evidence only, never the entry's identity. */
+  readonly slot: number;
+}
+
+interface DatedEntry extends SelectedEntry {
   readonly store: "history" | "snapshot";
 }
 
-interface IntervalEntry extends CopiedEntry {
+interface IntervalEntry extends SelectedEntry {
   readonly store: "load_survey";
   /** The interval's length; `meterTime` is its start. */
   readonly intervalS: number;
 }
 
+/** A maximum demand: `meterTime` is the time of that maximum. A current one has no selector, so no slot. */
+interface DemandEntry extends CopiedEntry {
+  readonly store: "max_demand";
+  readonly slot?: number;
+}
+
 /** One quantity of one entry a meter stores, as copied. */
-export type StoredEntry = DatedEntry | IntervalEntry;
+export type StoredEntry = DatedEntry | IntervalEntry | DemandEntry;
 
 /** A read of a meter's own clock, beside the collector's. */
 export interface MeterClockRead {
@@ -224,7 +233,7 @@ const storedJson = (e: StoredEntry) => ({
   ...(e.store === "load_survey" ? { interval_s: e.intervalS } : {}),
   register_key: e.registerKey,
   value: e.value,
-  slot: e.slot,
+  ...(e.slot === undefined ? {} : { slot: e.slot }),
   copied_at: iso(e.copiedAt),
 });
 

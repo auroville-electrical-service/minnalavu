@@ -282,6 +282,27 @@ defmodule Simulator.StoresTest do
       end
     end
 
+    test "each maximum demand holds its value and its own stamp; the last has none recorded" do
+      for name <- ["elite_440", "elite_500"] do
+        meter = meter(name)
+        demand = meter.profile.stored.max_demand
+        anchored = stamp(meter.profile.meter_clock, meter, @start)
+        [first, second, third, last] = demand.registers
+
+        for {r, i} <- [{first, 1}, {second, 2}, {third, 3}] do
+          assert f32(meter, r.address, r.word_order) == 1.25 * i, name
+          at = stamp(Map.put(demand.stamp, :address, r.stamp_address), meter)
+          assert at == NaiveDateTime.add(anchored, -900 * i), name
+        end
+
+        assert f32(meter, last.address, last.word_order) == 0.0, name
+        assert words(meter, last.stamp_address, 2) == [0, 0], name
+      end
+
+      p440 = meter("elite_440")
+      assert mask(p440.profile.stored.max_demand.mask, p440) == [0, 1, 8, 9]
+    end
+
     test "a 500 holds today's values to the interval in progress and no further; a 440 reads past it" do
       at = @start + 3 * @hour + 7 * 60_000
 

@@ -9,7 +9,8 @@ defmodule Alavi.Decode.Stored do
   value is decoded as `Alavi.Decode` decodes a float register. A quantity
   whose mask bit is clear is unsupported, whatever its words; a NaN or an
   infinity where the mask supports one, or where there is no mask, is
-  `not_finite`. Neither is an entry.
+  `not_finite`. Neither is an entry. A maximum demand whose stamp is 0 is
+  `unrecorded`, whatever its value: the meter has none.
   """
 
   alias Alavi.Decode
@@ -23,6 +24,14 @@ defmodule Alavi.Decode.Stored do
           meter_time: NaiveDateTime.t(),
           entries: [{String.t(), Decimal.t()}],
           unsupported: [String.t()],
+          not_finite: [String.t()]
+        }
+
+  @typedoc "The current maximum demands: each entry is stamped with its own time."
+  @type demand :: %{
+          entries: [{String.t(), NaiveDateTime.t(), Decimal.t()}],
+          unsupported: [String.t()],
+          unrecorded: [String.t()],
           not_finite: [String.t()]
         }
 
@@ -72,6 +81,22 @@ defmodule Alavi.Decode.Stored do
          {:ok, mask} <- block_mask(block.mask, mask_words),
          {:ok, decoded} <- decode_all(block.registers, mask, registers) do
       {:ok, Map.put(decoded, :meter_time, at)}
+    end
+  end
+
+  # contract: test/alavi/decode/stored_test.exs "stored-decode.v1.json"
+  @doc """
+  The current maximum demands. `mask` is the mask words, nil when the
+  profile has none; `registers` holds each register's value and stamp words.
+  """
+  @spec demand(Stored.demand(), words() | nil, %{
+          String.t() => %{value: words(), stamp: words()}
+        }) :: {:ok, demand()} | {:error, :wrong_word_count}
+  def demand(%{} = demand, mask_words, registers) do
+    with {:ok, mask} <- block_mask(demand.mask, mask_words) do
+      collect(demand.registers, Map.put(empty(), :unrecorded, []), fn register ->
+        decode_demand(register, demand.stamp, mask, Map.fetch!(registers, register.key))
+      end)
     end
   end
 
@@ -152,8 +177,12 @@ defmodule Alavi.Decode.Stored do
   defp block_mask(_mask, _words), do: {:error, :wrong_word_count}
 
   defp decode_all(registers, mask, words) do
-    Enum.reduce_while(Enum.reverse(registers), {:ok, empty()}, fn register, {:ok, acc} ->
-      case decode_one(register, mask, Map.fetch!(words, register.key)) do
+    collect(registers, empty(), &decode_one(&1, mask, Map.fetch!(words, &1.key)))
+  end
+
+  defp collect(registers, empty, decode) do
+    Enum.reduce_while(Enum.reverse(registers), {:ok, empty}, fn register, {:ok, acc} ->
+      case decode.(register) do
         {:ok, kind, item} -> {:cont, {:ok, Map.update!(acc, kind, &[item | &1])}}
         {:error, _} = error -> {:halt, error}
       end
@@ -161,6 +190,30 @@ defmodule Alavi.Decode.Stored do
   end
 
   defp empty, do: %{entries: [], unsupported: [], not_finite: []}
+
+  defp decode_demand(%{key: key, mask_bit: bit} = register, stamp, mask, words) do
+    if supported?(mask, bit),
+      do: recorded(register, stamp, words),
+      else: {:ok, :unsupported, key}
+  end
+
+  # A stamp of 0 is tested on the raw count, before the epoch is added.
+  defp recorded(%{key: key} = register, %{word_order: order, epoch: epoch}, words) do
+    with {:ok, seconds} <- Decode.words(:u32, order, 0, words.stamp) do
+      case Decimal.to_integer(seconds) do
+        0 -> {:ok, :unrecorded, key}
+        n -> demand_entry(register, NaiveDateTime.add(epoch, n), words.value)
+      end
+    end
+  end
+
+  defp demand_entry(%{key: key, word_order: order}, at, words) do
+    case value(order, words) do
+      %Decimal{} = v -> {:ok, :entries, {key, at, v}}
+      :not_finite -> {:ok, :not_finite, key}
+      :wrong_word_count -> {:error, :wrong_word_count}
+    end
+  end
 
   defp decode_one(%{key: key, mask_bit: bit} = register, mask, words) do
     if supported?(mask, bit), do: decoded(register, words), else: {:ok, :unsupported, key}

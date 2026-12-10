@@ -98,7 +98,7 @@ defmodule Alavi.CopyTest do
   end
 
   defp collect(acc, %{stop_after: stop_after} = opts) do
-    if stop_after && Enum.count(acc, &match?({:stored, _}, &1)) >= stop_after do
+    if stop_after && Enum.count(acc, &entry?/1) >= stop_after do
       {:partial, Enum.reverse(acc)}
     else
       receive do
@@ -112,6 +112,10 @@ defmodule Alavi.CopyTest do
       end
     end
   end
+
+  # A stored entry's events, not the maximum demands a visit reads first.
+  defp entry?({:stored, [%StoredEntry{store: store} | _]}), do: store != :max_demand
+  defp entry?(_event), do: false
 
   defp stored(events, store),
     do: for({:stored, entries} <- events, %StoredEntry{store: ^store} = e <- entries, do: e)
@@ -149,13 +153,25 @@ defmodule Alavi.CopyTest do
       assert Enum.all?(
                history,
                &match?(
-                 %StoredEntry{interval_s: nil, meter_serial: "SIM-1", profile_version: 2},
+                 %StoredEntry{interval_s: nil, meter_serial: "SIM-1", profile_version: 3},
                  &1
                )
              )
 
       imports = for %{register_key: "active_energy_import", value: v} <- history, do: v
       assert imports == Enum.sort(imports, Decimal)
+
+      # Read first, with no selector: each at its own time; the last has none recorded.
+      assert [{:stored, demand} | _] = Enum.filter(events, &match?({:stored, _}, &1))
+
+      assert Enum.map(demand, &{&1.store, &1.register_key, &1.value, &1.slot, &1.interval_s}) ==
+               [
+                 {:max_demand, "active_demand_import", Decimal.new("1.25"), nil, nil},
+                 {:max_demand, "active_demand_export", Decimal.new("2.5"), nil, nil},
+                 {:max_demand, "apparent_demand_import", Decimal.new("3.75"), nil, nil}
+               ]
+
+      assert demand |> Enum.map(& &1.meter_time) |> Enum.uniq() |> length() == 3
 
       snapshot = stored(events, :snapshot)
       assert stamps(snapshot) == [midnight(today())]
@@ -614,6 +630,25 @@ defmodule Alavi.CopyTest do
       assert Store.owed(ctx.tmp_dir, endpoint) == :none
       assert {:ok, progress} = copied(ctx, "SIM-1")
       refute Map.has_key?(progress, :history)
+    end
+
+    test "maximum demands the meter refuses are logged and the visit's stores are still copied",
+         ctx do
+      {_agent, clock} = clock!()
+      {sim, endpoint} = start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
+      Simulator.faults(sim, refused_spans: %{{1, 239, 8} => 2})
+
+      log =
+        capture_log(fn ->
+          {:done, events} = night!()
+          assert stored(events, :max_demand) == []
+          assert keys(stored(events, :history)) == Enum.sort(@e445)
+          assert keys(stored(events, :load_survey)) == Enum.sort(@survey_445)
+        end)
+
+      assert log =~ "max_demand not read"
+      refute_received {:"$gen_cast", {:copy, ^endpoint, {:error, 1, _detail}}}
+      assert {:ok, %{history: _, snapshot: _, load_survey: _}} = copied(ctx, "SIM-1")
     end
 
     test "a crash after an entry is kept and before its progress is saved copies that entry again, " <>

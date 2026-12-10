@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "profile": "elite_440",
-  "version": 2,
+  "version": 3,
   "models": [
     "Elite 445",
     "Elite 446"
@@ -600,6 +600,76 @@
           "key": "frequency",
           "unit": "Hz",
           "kind": "instantaneous",
+          "source": "elite_440-a",
+          "verified_on_device": null
+        }
+      ]
+    },
+    "max_demand": {
+      "stamp": {
+        "type": "u32",
+        "word_order": "low_first",
+        "epoch": "1988-01-01T00:00:00",
+        "source": "elite_440-a",
+        "verified_on_device": null
+      },
+      "mask": {
+        "table": "holding",
+        "address": 51,
+        "type": "u16",
+        "source": "elite_440-a",
+        "verified_on_device": null
+      },
+      "registers": [
+        {
+          "key": "active_demand_import",
+          "table": "holding",
+          "address": 239,
+          "stamp_address": 241,
+          "type": "f32",
+          "word_order": "low_first",
+          "unit": "kW",
+          "kind": "demand",
+          "mask_bit": 0,
+          "source": "elite_440-a",
+          "verified_on_device": null
+        },
+        {
+          "key": "active_demand_export",
+          "table": "holding",
+          "address": 243,
+          "stamp_address": 245,
+          "type": "f32",
+          "word_order": "low_first",
+          "unit": "kW",
+          "kind": "demand",
+          "mask_bit": 1,
+          "source": "elite_440-a",
+          "verified_on_device": null
+        },
+        {
+          "key": "apparent_demand_import",
+          "table": "holding",
+          "address": 271,
+          "stamp_address": 273,
+          "type": "f32",
+          "word_order": "low_first",
+          "unit": "kVA",
+          "kind": "demand",
+          "mask_bit": 8,
+          "source": "elite_440-a",
+          "verified_on_device": null
+        },
+        {
+          "key": "apparent_demand_export",
+          "table": "holding",
+          "address": 275,
+          "stamp_address": 277,
+          "type": "f32",
+          "word_order": "low_first",
+          "unit": "kVA",
+          "kind": "demand",
+          "mask_bit": 9,
           "source": "elite_440-a",
           "verified_on_device": null
         }

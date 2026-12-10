@@ -19,6 +19,10 @@ defmodule Alavi.Copy.Copier do
   `Alavi.FillResult` is. A pass that fails sends no result, and the fill
   tries it again the next night.
 
+  Each visit first reads the meter's current maximum demands, with no
+  selector and so no session; a failure there is logged and the visit goes
+  on to its stores.
+
   A NaN or infinity where the meter's mask supports the quantity (or the
   profile has no mask) is not sent, and not a missed read, which is a live
   register's: it is logged with the entry it was in, and counted on the
@@ -151,10 +155,35 @@ defmodule Alavi.Copy.Copier do
         stores: Run.passes(run, seen.serial)
       }
 
-      {%{run | phase: {:open, visit}}, state}
+      {%{run | phase: {:open, visit}}, max_demand(visit, state, io)}
     else
       {:error, unreadable} -> {Run.next_meter(run), failed(state, meter, {:progress, unreadable})}
       {{:error, why}, state} -> {Run.next_meter(run), failed(state, meter, {:meter_clock, why})}
+    end
+  end
+
+  # Each demand carries its own stamp, so none is checked against a scan, and
+  # none moves a progress mark.
+  defp max_demand(visit, state, io) do
+    demand = visit.meter.profile.stored.max_demand
+    runs = Stores.runs(Stores.demand_spans(demand))
+
+    with {:ok, words, state} <- read_runs(state, io, visit.meter.unit_id, runs),
+         {:ok, decoded, state} <- decoded(decode_demand(demand, words), state) do
+      copied_at = state.clock.()
+      not_finite(state, visit, "max_demand", decoded.not_finite)
+      scope = %{store: :max_demand, pass: :nightly}
+
+      entries =
+        for {key, at, value} <- decoded.entries,
+            do: entry(state, visit, scope, {at, nil}, key, value, nil, copied_at)
+
+      case record(state, entries) do
+        :ok -> state
+        {:error, why} -> warned(state, visit.meter, "max_demand not recorded: #{inspect(why)}")
+      end
+    else
+      {:error, why, state} -> warned(state, visit.meter, "max_demand not read: #{inspect(why)}")
     end
   end
 
@@ -402,7 +431,7 @@ defmodule Alavi.Copy.Copier do
          {:ok, decoded, state} <- decoded(decode_block(block, words), state),
          {:ok, state} <- same(decoded.meter_time, stamp, state) do
       copied_at = state.clock.()
-      not_finite(state, visit, scope.store, stamp, decoded.not_finite)
+      not_finite(state, visit, "#{scope.store} #{iso(stamp)}", decoded.not_finite)
 
       entries =
         for {key, value} <- decoded.entries,
@@ -434,8 +463,8 @@ defmodule Alavi.Copy.Copier do
          {:ok, day, state} <- decoded(Decode.day(survey, read), state),
          {:ok, state} <- same(day.meter_time, stamp, state) do
       copied_at = state.clock.()
-      times = Enum.map(day.not_finite, &NaiveDateTime.to_iso8601/1)
-      not_finite(state, visit, {:load_survey, parameter.key}, stamp, times)
+      times = Enum.map(day.not_finite, &iso/1)
+      not_finite(state, visit, "load_survey #{parameter.key} #{iso(stamp)}", times)
 
       entries =
         for {start, value} <- day.entries,
@@ -616,6 +645,22 @@ defmodule Alavi.Copy.Copier do
     end)
   end
 
+  defp decode_demand(demand, by_address) do
+    words = &Stores.words(by_address, &1, 2)
+
+    registers =
+      Map.new(
+        demand.registers,
+        &{&1.key, %{value: words.(&1.address), stamp: words.(&1.stamp_address)}}
+      )
+
+    mask =
+      demand.mask &&
+        Stores.words(by_address, demand.mask.address, Stores.mask_words(demand.mask.type))
+
+    Decode.demand(demand, mask, registers)
+  end
+
   defp decode_block(block, by_address) do
     words = &Stores.words(by_address, &1, &2)
     registers = Map.new(block.registers, &{&1.key, words.(&1.address, 2)})
@@ -645,20 +690,20 @@ defmodule Alavi.Copy.Copier do
   defp request_id(:nightly), do: nil
   defp request_id(%Fill{id: id}), do: id
 
-  defp not_finite(_state, _visit, _what, _stamp, []), do: :ok
+  # `what` names what was read, for the log: a store, and its entry or day.
+  defp not_finite(_state, _visit, _what, []), do: :ok
 
-  defp not_finite(state, visit, what, stamp, which) do
+  defp not_finite(state, visit, what, which) do
     warn(
       state,
       visit.meter,
-      "#{label(what)} #{NaiveDateTime.to_iso8601(stamp)}: #{length(which)} not finite, not sent: #{Enum.join(which, ", ")}"
+      "#{what}: #{length(which)} not finite, not sent: #{Enum.join(which, ", ")}"
     )
 
     Status.copy(state.status, endpoint(state), {:not_finite, length(which)})
   end
 
-  defp label({store, key}), do: "#{store} #{key}"
-  defp label(store), do: "#{store}"
+  defp iso(at), do: NaiveDateTime.to_iso8601(at)
 
   defp stamp_entry(meter, :load_survey), do: meter.profile.stored.load_survey.stamp
   defp stamp_entry(meter, store), do: Stored.section(meter.profile.stored, store).stamp

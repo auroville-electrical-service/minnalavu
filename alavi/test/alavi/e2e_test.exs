@@ -747,7 +747,7 @@ defmodule Alavi.EndToEndTest do
       RETURNING batch_id)
     INSERT INTO store.readings
     SELECT '#{serial}', 'active_energy_import', '2000-01-01Z', 1.0, 'elite_440', '192.0.2.1', 502, 1,
-           'e2e_seen', b.batch_id, 'ELITE440-445', 2
+           'e2e_seen', b.batch_id, 'ELITE440-445', 3
     FROM b
     RETURNING to_json(meter_serial)
     """)
@@ -939,7 +939,15 @@ defmodule Alavi.EndToEndTest do
   # of the current day, each interval its clock has ended.
   defp held(meter, start) do
     meter = Meter.anchor(meter, start)
-    blocks(meter, start) |> Map.merge(survey(meter, start))
+    blocks(meter, start) |> Map.merge(survey(meter, start)) |> Map.merge(demands(meter, start))
+  end
+
+  defp demands(meter, start) do
+    {:ok, demands} = Meter.stored(meter, :max_demand, nil, start)
+
+    for {key, {value, %NaiveDateTime{} = at}} <- demands,
+        into: %{},
+        do: {{"max_demand", key, NaiveDateTime.to_string(at)}, {f32(value), nil}}
   end
 
   defp blocks(meter, start) do
@@ -1016,7 +1024,8 @@ defmodule Alavi.EndToEndTest do
     for {store, entries} <- [
           history: stored.history.registers,
           snapshot: stored.snapshot.registers,
-          load_survey: stored.load_survey.parameters
+          load_survey: stored.load_survey.parameters,
+          max_demand: stored.max_demand.registers
         ],
         %{key: key, kind: kind} <- entries,
         into: %{},
@@ -1078,7 +1087,7 @@ defmodule Alavi.EndToEndTest do
       kinds = profile_kinds(profile)
       rows = kinds!(serial)
       assert Enum.all?(rows, &(&1["kind"] == kinds[{&1["store"], &1["register_key"]}]))
-      assert Enum.all?(rows, &match?(%{"profile_version" => 2, "product_code" => ^product}, &1))
+      assert Enum.all?(rows, &match?(%{"profile_version" => 3, "product_code" => ^product}, &1))
 
       # Once riding the first round's names, then at the visit's start and end: the
       # meter's own clock, read within the test's run of its start.
@@ -1087,7 +1096,7 @@ defmodule Alavi.EndToEndTest do
       assert length(clocks) == 3
 
       assert Enum.all?(clocks, fn %{"at" => at} = read ->
-               read["profile"] == profile and read["profile_version"] == 2 and
+               read["profile"] == profile and read["profile_version"] == 3 and
                  NaiveDateTime.diff(NaiveDateTime.from_iso8601!(at), at_start) in 0..300
              end)
 
@@ -1100,6 +1109,7 @@ defmodule Alavi.EndToEndTest do
              {"history", "cumulative"},
              {"load_survey", "instantaneous"},
              {"load_survey", "interval"},
+             {"max_demand", "demand"},
              {"snapshot", "cumulative"}
            ]
 

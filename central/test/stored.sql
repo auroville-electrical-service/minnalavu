@@ -66,9 +66,9 @@ SELECT pg_temp.is(
     ),
     '; ' ORDER BY s.copied_at)
   FROM store.stored_entries s),
-  'elite_440 2 ELITE440-445 1 2026-11-01 00:00:04+00 - 10.0.0.21 502 1 sqltest_st; '
-  || 'elite_440 2 ELITE440-445 1 2026-11-01 00:00:05+00 - 10.0.0.21 502 1 sqltest_st; '
-  || 'elite_500 2 E500C-5102 1 2026-11-01 00:00:06+00 - 10.0.0.21 502 3 sqltest_st',
+  'elite_440 3 ELITE440-445 1 2026-11-01 00:00:04+00 - 10.0.0.21 502 1 sqltest_st; '
+  || 'elite_440 3 ELITE440-445 1 2026-11-01 00:00:05+00 - 10.0.0.21 502 1 sqltest_st; '
+  || 'elite_500 3 E500C-5102 1 2026-11-01 00:00:06+00 - 10.0.0.21 502 3 sqltest_st',
   'stored entries keep their profile version, slot, copy time, where they came from, and the '
   || 'calling collector'
 );
@@ -81,7 +81,7 @@ SELECT pg_temp.is(
       m.profile, m.profile_version, m.meter_time
     ), '; ')
   FROM store.meter_clock_reads m),
-  'sqltest_st 10.0.0.21 502 1 2026-11-01 00:00:04+00 SIM-445-0001 elite_440 2 '
+  'sqltest_st 10.0.0.21 502 1 2026-11-01 00:00:04+00 SIM-445-0001 elite_440 3 '
   || '2026-11-01 00:28:49',
   'a meter-clock read keeps both clocks raw: the meter''s with no zone, beside the collector''s'
 );
@@ -279,7 +279,7 @@ INSERT INTO store.stored_entries
 )
 VALUES (
   'SIM-445-0060', 'history', 'active_energy_import', '2026-10-01T00:00:00', 900,
-  'elite_440', 2, 'ELITE440-445', 1, now() - interval '30 days', '10.0.0.60', 502, 1,
+  'elite_440', 3, 'ELITE440-445', 1, now() - interval '30 days', '10.0.0.60', 502, 1,
   'sqltest_st_late', 'e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0'
 );
 
@@ -289,7 +289,7 @@ SELECT pg_temp.is(
     'e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1',
     '[{"endpoint": {"host": "10.0.0.60", "port": 502}, "unit_id": 1,
        "meter_serial": "SIM-445-0060", "product_code": "ELITE440-445", "profile": "elite_440",
-       "profile_version": 2, "store": "history", "meter_time": "2026-09-01T00:00:00",
+       "profile_version": 3, "store": "history", "meter_time": "2026-09-01T00:00:00",
        "register_key": "active_energy_import", "value": "800", "slot": 2,
        "copied_at": "2026-10-01T01:00:00Z"}]',
     '[]'
@@ -330,6 +330,90 @@ SELECT pg_temp.is(
   'entries are found by their batch''s arrival on an index, never by a scan of them'
 );
 
+-- A current maximum demand: read with no selector, so with no slot, and
+-- stamped by its own time of maximum.
+CREATE FUNCTION pg_temp.demand(meter_time text, value text) RETURNS jsonb
+LANGUAGE sql AS $$
+  SELECT jsonb_build_array(jsonb_build_object(
+    'endpoint', jsonb_build_object('host', '10.0.0.21', 'port', 502), 'unit_id', 1,
+    'meter_serial', 'SIM-445-0001', 'product_code', 'ELITE440-445', 'profile', 'elite_440',
+    'profile_version', 3, 'store', 'max_demand', 'meter_time', meter_time,
+    'register_key', 'active_demand_import', 'value', value,
+    'copied_at', '2026-11-21T14:00:00Z'))
+$$;
+
+INSERT INTO answers VALUES
+('demand', pg_temp.ingest_as('collector_sqltest_st', pg_temp.copies(
+  :'basic', 'd0d0d0d0-d0d0-4d0d-8d0d-d0d0d0d0d0d0',
+  pg_temp.demand('2026-11-08T19:15:00', '12.48'), '[]'
+))),
+('demand resent', pg_temp.ingest_as('collector_sqltest_st', pg_temp.copies(
+  :'basic', 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1',
+  pg_temp.demand('2026-11-08T19:15:00', '12.48'), '[]'
+))),
+('demand risen', pg_temp.ingest_as('collector_sqltest_st', pg_temp.copies(
+  :'basic', 'd2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2',
+  pg_temp.demand('2026-11-21T13:30:00', '13.5'), '[]'
+)));
+
+SELECT pg_temp.is(
+  (
+    SELECT jsonb_object_agg(name, answer -> 'stored_entries')
+    FROM answers
+    WHERE name LIKE 'demand%'
+  ),
+  '{"demand": {"received": 1, "inserted": 1, "duplicate": 0, "conflicting": 0},
+    "demand resent": {"received": 1, "inserted": 0, "duplicate": 1, "conflicting": 0},
+    "demand risen": {"received": 1, "inserted": 1, "duplicate": 0, "conflicting": 0}}'::jsonb,
+  'a maximum demand with no slot is stored, a resend of it is a duplicate, and a higher one '
+  || 'at a later time of maximum is a new entry'
+);
+
+SELECT pg_temp.is(
+  (
+    SELECT
+      string_agg(format(
+        '%s %s %s %s %s %s', s.meter_time, s.value, coalesce(s.slot::text, '-'),
+        coalesce(s.interval_s::text, '-'), c.unit, c.kind
+      ), '; ' ORDER BY s.meter_time)
+    FROM store.stored_entries s
+    JOIN store.profile_stored c
+      ON
+        (c.profile, c.version, c.store, c.register_key)
+        = (s.profile, s.profile_version, s.store, s.register_key)
+    WHERE s.store = 'max_demand'
+  ),
+  '2026-11-08 19:15:00 12.48 - - kW demand; 2026-11-21 13:30:00 13.5 - - kW demand',
+  'a maximum demand keeps its time of maximum and no slot, and takes its unit and kind from '
+  || 'its profile version'
+);
+
+SELECT pg_temp.is(
+  pg_temp.ingest_error('collector_sqltest_st', pg_temp.copies(
+    :'basic',
+    'd3d3d3d3-d3d3-4d3d-8d3d-d3d3d3d3d3d3',
+    jsonb_set(jsonb_set(pg_temp.demand('2026-11-01T00:00:00', '12.48'),
+      '{0,store}', '"history"'), '{0,slot}', '1'),
+    '[]'
+  )),
+  'PT422: batch rejected: batch.stored_entries[0].register_key is not a history quantity of '
+  || 'profile elite_440 version 3',
+  'a demand quantity is refused as a history entry'
+);
+
+SELECT pg_temp.is(
+  pg_temp.ingest_error('collector_sqltest_st', pg_temp.copies(
+    :'basic',
+    'd4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4',
+    jsonb_set(pg_temp.demand('2026-11-01T00:00:00', '1234.5'),
+      '{0,register_key}', '"active_energy_import"'),
+    '[]'
+  )),
+  'PT422: batch rejected: batch.stored_entries[0].register_key is not a max_demand quantity of '
+  || 'profile elite_440 version 3',
+  'an energy is refused as a maximum demand'
+);
+
 -- The catalog: an entry's quantity must be one its profile version holds in
 -- its store.
 SELECT pg_temp.is(
@@ -338,7 +422,7 @@ SELECT pg_temp.is(
     '{"path": ["stored_entries", 2, "register_key"], "value": "net_energy"}'
   )),
   'PT422: batch rejected: batch.stored_entries[2].register_key is not a snapshot quantity of '
-  || 'profile elite_500 version 2',
+  || 'profile elite_500 version 3',
   'an entry of a quantity its profile version does not hold is rejected, naming the field'
 );
 
@@ -348,13 +432,13 @@ SELECT pg_temp.is(
     'f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1',
     '[{"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 3,
        "meter_serial": "SIM-500-0001", "product_code": "E500C-5102", "profile": "elite_500",
-       "profile_version": 2, "store": "load_survey", "meter_time": "2026-10-31T23:45:00",
+       "profile_version": 3, "store": "load_survey", "meter_time": "2026-10-31T23:45:00",
        "interval_s": 900, "register_key": "active_energy_import_l1", "value": "12.5", "slot": 1,
        "copied_at": "2026-11-01T00:00:06Z"}]',
     '[]'
   )),
   'PT422: batch rejected: batch.stored_entries[0].register_key is not a load_survey quantity of '
-  || 'profile elite_500 version 2',
+  || 'profile elite_500 version 3',
   'a cumulative quantity is refused as a load-survey entry'
 );
 
@@ -364,13 +448,13 @@ SELECT pg_temp.is(
     'f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2',
     '[{"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 1,
        "meter_serial": "SIM-445-0001", "product_code": "ELITE440-445", "profile": "elite_440",
-       "profile_version": 2, "store": "history", "meter_time": "2026-11-01T00:00:00",
+       "profile_version": 3, "store": "history", "meter_time": "2026-11-01T00:00:00",
        "register_key": "voltage_l1", "value": "230.1", "slot": 1,
        "copied_at": "2026-11-01T00:00:04Z"}]',
     '[]'
   )),
   'PT422: batch rejected: batch.stored_entries[0].register_key is not a history quantity of '
-  || 'profile elite_440 version 2',
+  || 'profile elite_440 version 3',
   'a load-survey quantity is refused as a history entry'
 );
 
@@ -388,7 +472,7 @@ SELECT pg_temp.is(
     pg_temp.renamed(:'basic', 'f3f3f3f3-f3f3-4f3f-8f3f-f3f3f3f3f3f3'),
     '{"path": ["meter_clock_reads", 0, "profile"], "value": "elite_999"}'
   )),
-  'PT503: batch.meter_clock_reads[0]: profile elite_999 version 2 is not loaded in the store',
+  'PT503: batch.meter_clock_reads[0]: profile elite_999 version 3 is not loaded in the store',
   'so is a meter-clock read'
 );
 
@@ -442,7 +526,20 @@ FROM unnest(ARRAY[
      SELECT meter_serial, store, register_key, meter_time + interval '1 day', value, profile,
             profile_version, product_code, slot, copied_at, endpoint_host, endpoint_port,
             unit_id, collector_id, batch_id
-     FROM store.stored_entries WHERE store = 'load_survey' LIMIT 1$q$
+     FROM store.stored_entries WHERE store = 'load_survey' LIMIT 1$q$,
+  $q$INSERT INTO store.stored_entries
+       (meter_serial, store, register_key, meter_time, value, profile, profile_version,
+        product_code, slot, copied_at, endpoint_host, endpoint_port, unit_id, collector_id,
+        batch_id)
+     SELECT meter_serial, store, register_key, meter_time + interval '1 day', value, profile,
+            profile_version, product_code, NULL, copied_at, endpoint_host, endpoint_port,
+            unit_id, collector_id, batch_id
+     FROM store.stored_entries WHERE store = 'history' LIMIT 1$q$,
+  $q$INSERT INTO store.stored_entry_conflicts
+     SELECT meter_serial, store, register_key, meter_time, value, interval_s, profile,
+            profile_version, product_code, NULL, copied_at, request_id, endpoint_host,
+            endpoint_port, unit_id, collector_id, batch_id, now()
+     FROM store.stored_entries WHERE store = 'snapshot' LIMIT 1$q$
 ]) q;
 
 SELECT pg_temp.is(

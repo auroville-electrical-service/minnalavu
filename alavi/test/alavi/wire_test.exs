@@ -231,6 +231,30 @@ defmodule Alavi.WireTest do
       refute Map.has_key?(wire([reading()]), "fill_results")
     end
 
+    test "a current maximum demand is sent with no slot, valid in the schema" do
+      demand = %StoredEntry{
+        endpoint: @endpoint,
+        unit_id: 9,
+        meter_serial: "SIM-9",
+        product_code: "ELITE440-445",
+        profile: "elite_440",
+        profile_version: 3,
+        store: :max_demand,
+        meter_time: ~N[2026-11-08 19:15:00],
+        interval_s: nil,
+        register_key: "active_demand_import",
+        value: Decimal.new("12.48"),
+        slot: nil,
+        copied_at: ~U[2026-11-14 02:00:01.5Z],
+        request_id: nil
+      }
+
+      wire = wire([reading(), demand])
+      assert valid?(wire)
+      assert [%{"store" => "max_demand", "value" => "12.48"} = sent] = wire["stored_entries"]
+      refute Map.has_key?(sent, "slot")
+    end
+
     test "a heartbeat, a batch with no events, still carries the clock and backlog" do
       wire = wire([])
       assert valid?(wire)

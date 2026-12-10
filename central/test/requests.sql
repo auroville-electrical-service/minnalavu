@@ -103,7 +103,7 @@ LANGUAGE sql AS $$
   SELECT jsonb_strip_nulls(jsonb_build_object(
     'endpoint', jsonb_build_object('host', '10.0.0.41', 'port', 502), 'unit_id', unit,
     'meter_serial', serial, 'product_code', 'ELITE440-445', 'profile', 'elite_440',
-    'profile_version', 2, 'register_key', 'active_energy_import', 'timestamp', at,
+    'profile_version', 3, 'register_key', 'active_energy_import', 'timestamp', at,
     'value', value, 'request_id', request))
 $$;
 
@@ -111,7 +111,7 @@ CREATE FUNCTION pg_temp.missed(serial text, unit integer, at text, request uuid)
 LANGUAGE sql AS $$
   SELECT jsonb_strip_nulls(jsonb_build_object(
     'endpoint', jsonb_build_object('host', '10.0.0.41', 'port', 502), 'unit_id', unit,
-    'meter_serial', serial, 'profile', 'elite_440', 'profile_version', 2,
+    'meter_serial', serial, 'profile', 'elite_440', 'profile_version', 3,
     'register_key', 'active_energy_import',
     'timestamp', at, 'reason', 'timeout', 'exception_code', NULL, 'detail', NULL,
     'attempts', 3, 'raw_words', NULL, 'request_id', request))
@@ -750,7 +750,7 @@ SELECT sqltest_dblink.dblink_exec('writer', $w$
     VALUES ('d0000000-0000-4000-8000-0000000000ff', 'sqltest_notify', '2000-01-01Z', 'ntp', NULL, 1, 0);
     INSERT INTO store.readings VALUES ('SQLNOTIFY-1', 'active_energy_import', '2000-01-01Z', 1.0,
       'elite_440', '192.0.2.1', 502, 1, 'sqltest_notify', 'd0000000-0000-4000-8000-0000000000ff',
-      'ELITE440-445', 2);
+      'ELITE440-445', 3);
     PERFORM admin.register_meter(serial => 'SQLNOTIFY-1', valid_from => '2026-01-01Z',
       endpoint_id => 'sqltest_notify_ep', unit_id => 1);
   END

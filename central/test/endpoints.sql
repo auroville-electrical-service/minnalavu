@@ -41,7 +41,7 @@ LANGUAGE sql AS $$
     (meter_serial, register_key, read_at, value, profile, profile_version, endpoint_host,
      endpoint_port, unit_id, product_code, collector_id, batch_id)
   SELECT 'SQLP-' || host, 'active_energy_import', now() - ago - i * interval '1 minute', 1,
-         'elite_440', 2, host, 502, 1, 'ELITE440-445', who, b.bid
+         'elite_440', 3, host, 502, 1, 'ELITE440-445', who, b.bid
   FROM generate_series(0, n - 1) i
   JOIN b ON b.collector = who
 $$;
@@ -57,7 +57,7 @@ LANGUAGE sql AS $$
     (meter_serial, register_key, read_at, reason, attempts, profile, profile_version,
      endpoint_host, endpoint_port, unit_id, collector_id, batch_id)
   SELECT NULL, 'active_energy_import', now() - ago - i * interval '1 minute' - interval '1 second',
-         reason, 3, 'elite_440', 2, host, 502, 1, who, b.bid
+         reason, 3, 'elite_440', 3, host, 502, 1, who, b.bid
   FROM generate_series(0, n - 1) i
   JOIN b ON b.collector = who
 $$;
@@ -164,7 +164,7 @@ LANGUAGE sql AS $$
     (meter_serial, register_key, read_at, reason, detail, attempts, profile, profile_version,
      endpoint_host, endpoint_port, unit_id, collector_id, batch_id)
   SELECT NULL, 'active_energy_import', now() - ago - i * interval '1 minute', 'unreachable',
-         detail, 1, 'elite_440', 2, host, 502, 1, 'sqlp_a', b.bid
+         detail, 1, 'elite_440', 3, host, 502, 1, 'sqlp_a', b.bid
   FROM generate_series(0, n - 1) i
   JOIN b ON b.collector = 'sqlp_a'
 $$;
@@ -292,7 +292,7 @@ LANGUAGE sql AS $$
     (meter_serial, register_key, read_at, value, profile, profile_version, endpoint_host,
      endpoint_port, unit_id, product_code, collector_id, batch_id)
   SELECT 'SQLD-' || host || '-' || unit, 'active_energy_import',
-         pg_temp.t0() + at + i * interval '1 second', 1, 'elite_440', 2, host, 502, unit,
+         pg_temp.t0() + at + i * interval '1 second', 1, 'elite_440', 3, host, 502, unit,
          'ELITE440-445', 'sqlp_a', b.bid
   FROM generate_series(0, n - 1) i
   JOIN b ON b.collector = 'sqlp_a'
@@ -309,7 +309,7 @@ LANGUAGE sql AS $$
     (meter_serial, register_key, read_at, reason, attempts, profile, profile_version,
      endpoint_host, endpoint_port, unit_id, collector_id, batch_id)
   SELECT NULL, 'active_energy_import', pg_temp.t0() + at + i * interval '1 second', reason, 3,
-         'elite_440', 2, host, 502, unit, 'sqlp_a', b.bid
+         'elite_440', 3, host, 502, unit, 'sqlp_a', b.bid
   FROM generate_series(0, n - 1) i
   JOIN b ON b.collector = 'sqlp_a'
 $$;

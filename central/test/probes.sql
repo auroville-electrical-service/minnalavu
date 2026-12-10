@@ -66,7 +66,7 @@ SELECT admin.register_target(
 INSERT INTO store.readings
 SELECT
   'SQLP-0001', 'active_energy_import', now() - interval '5 minutes', 1.0, 'elite_440',
-  '10.0.0.1', 502, 1, 'sqlp_a', id, 'ELITE440-445', 2
+  '10.0.0.1', 502, 1, 'sqlp_a', id, 'ELITE440-445', 3
 FROM batch;
 
 -- Units 4 to 10 have no profile; unit 9 came into service an hour ago, the
@@ -88,7 +88,7 @@ CREATE FUNCTION pg_temp.probe(
 RETURNS void
 LANGUAGE sql AS $$
   INSERT INTO store.probe_reads
-  SELECT '10.0.0.1', 502, unit, now() - ago, profile, 2, identity_check, words, reason, code,
+  SELECT '10.0.0.1', 502, unit, now() - ago, profile, 3, identity_check, words, reason, code,
          NULL, 'sqlp_a', id
   FROM batch
 $$;

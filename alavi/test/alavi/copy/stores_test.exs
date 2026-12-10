@@ -150,6 +150,15 @@ defmodule Alavi.Copy.StoresTest do
                [{901, 2}, {911, 4}, {927, 16}, {945, 12}]
     end
 
+    test "the maximum demands: a 440 reads its mask alone and each pair of channels in one run",
+         ctx do
+      assert Stores.runs(Stores.demand_spans(ctx.p440.stored.max_demand)) ==
+               [{51, 1}, {239, 8}, {271, 8}]
+
+      assert Stores.runs(Stores.demand_spans(ctx.p500.stored.max_demand)) ==
+               [{327, 8}, {359, 8}]
+    end
+
     test "a day's first intervals in reads of per_request intervals; none, no read", ctx do
       assert Stores.value_runs(ctx.p440.stored.load_survey, 48) == [{807, 96}]
       assert Stores.value_runs(ctx.p440.stored.load_survey, 96) == [{807, 96}, {903, 96}]

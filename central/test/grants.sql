@@ -299,10 +299,10 @@ FROM unnest(ARRAY[
   'SELECT * FROM health.meter_clock_reads',
   'SELECT * FROM store.meter_clock_read_conflicts',
   'SELECT * FROM health.meter_clock_read_conflicts',
-  $q$INSERT INTO store.stored_entries (meter_serial, store, register_key, meter_time, value, profile, profile_version, product_code, slot, copied_at, endpoint_host, endpoint_port, unit_id, collector_id, batch_id) VALUES ('S', 'history', 'active_energy_import', '2026-11-01', 1, 'elite_440', 2, 'P', 1, now(), 'h', 1, 1, 'sqltest_grants', gen_random_uuid())$q$,
-  $q$INSERT INTO store.stored_entry_conflicts (meter_serial, store, register_key, meter_time, value, profile, profile_version, product_code, slot, copied_at, endpoint_host, endpoint_port, unit_id, collector_id, batch_id, received_at) VALUES ('S', 'history', 'active_energy_import', '2026-11-01', 1, 'elite_440', 2, 'P', 1, now(), 'h', 1, 1, 'sqltest_grants', gen_random_uuid(), now())$q$,
-  $q$INSERT INTO store.meter_clock_reads (collector_id, endpoint_host, endpoint_port, unit_id, collector_at, meter_serial, profile, profile_version, meter_time, batch_id) VALUES ('sqltest_grants', 'h', 1, 1, now(), 'S', 'elite_440', 2, '2026-11-01', gen_random_uuid())$q$,
-  $q$INSERT INTO store.meter_clock_read_conflicts (collector_id, endpoint_host, endpoint_port, unit_id, collector_at, meter_serial, profile, profile_version, meter_time, batch_id, received_at) VALUES ('sqltest_grants', 'h', 1, 1, now(), 'S', 'elite_440', 2, '2026-11-01', gen_random_uuid(), now())$q$,
+  $q$INSERT INTO store.stored_entries (meter_serial, store, register_key, meter_time, value, profile, profile_version, product_code, slot, copied_at, endpoint_host, endpoint_port, unit_id, collector_id, batch_id) VALUES ('S', 'history', 'active_energy_import', '2026-11-01', 1, 'elite_440', 3, 'P', 1, now(), 'h', 1, 1, 'sqltest_grants', gen_random_uuid())$q$,
+  $q$INSERT INTO store.stored_entry_conflicts (meter_serial, store, register_key, meter_time, value, profile, profile_version, product_code, slot, copied_at, endpoint_host, endpoint_port, unit_id, collector_id, batch_id, received_at) VALUES ('S', 'history', 'active_energy_import', '2026-11-01', 1, 'elite_440', 3, 'P', 1, now(), 'h', 1, 1, 'sqltest_grants', gen_random_uuid(), now())$q$,
+  $q$INSERT INTO store.meter_clock_reads (collector_id, endpoint_host, endpoint_port, unit_id, collector_at, meter_serial, profile, profile_version, meter_time, batch_id) VALUES ('sqltest_grants', 'h', 1, 1, now(), 'S', 'elite_440', 3, '2026-11-01', gen_random_uuid())$q$,
+  $q$INSERT INTO store.meter_clock_read_conflicts (collector_id, endpoint_host, endpoint_port, unit_id, collector_at, meter_serial, profile, profile_version, meter_time, batch_id, received_at) VALUES ('sqltest_grants', 'h', 1, 1, now(), 'S', 'elite_440', 3, '2026-11-01', gen_random_uuid(), now())$q$,
   $q$UPDATE store.stored_entries SET value = 0$q$,
   $q$DELETE FROM store.stored_entries$q$,
   $q$UPDATE store.meter_clock_reads SET meter_time = now()$q$,
@@ -386,7 +386,8 @@ SELECT pg_temp.is(
     FROM pg_class c
     WHERE c.relnamespace = 'meter_stores'::regnamespace
   ),
-  'history v, history_conflicts v, load_survey v, load_survey_conflicts v',
+  'history v, history_conflicts v, load_survey v, load_survey_conflicts v, max_demand v, '
+  || 'max_demand_conflicts v',
   'meter_stores holds exactly these views, and nothing else'
 );
 
@@ -540,7 +541,9 @@ FROM unnest(ARRAY[
   'SELECT * FROM meter_stores.history',
   'SELECT * FROM meter_stores.history_conflicts',
   'SELECT * FROM meter_stores.load_survey',
-  'SELECT * FROM meter_stores.load_survey_conflicts'
+  'SELECT * FROM meter_stores.load_survey_conflicts',
+  'SELECT * FROM meter_stores.max_demand',
+  'SELECT * FROM meter_stores.max_demand_conflicts'
 ]) q;
 
 SELECT pg_temp.is(pg_temp.sqlstate_as('monitor', q), '42501', 'monitor is refused: ' || q)

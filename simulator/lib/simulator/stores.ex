@@ -30,6 +30,10 @@ defmodule Simulator.Stores do
     hold (past the counts) reads 0xFFFF.
   - Each register the load survey `requires` reads its `settings` value,
     the required one unless changed; the survey reads the same either way.
+  - Maximum demand `i` (in the profile's order, from 0) is `1.25 × (i + 1)`
+    in its unit, reached `15 × (i + 1)` minutes before the meter was
+    anchored, whatever the selectors show; the last reads 0 with a stamp
+    of 0, as a meter with none recorded. The 440's mask sets each one's bit.
   """
 
   alias Simulator.{Encode, Profile}
@@ -84,6 +88,8 @@ defmodule Simulator.Stores do
   @type value :: Decimal.t() | :unsupported
   @type entry :: %{stamp: NaiveDateTime.t(), values: %{String.t() => value()}}
   @type day :: %{stamp: NaiveDateTime.t(), interval: pos_integer(), values: [value()]}
+  @typedoc "Each maximum demand by key: its value, and when it was reached (nil: none recorded)."
+  @type demands :: %{String.t() => {Decimal.t(), NaiveDateTime.t() | nil}}
 
   # Per model, what the meters seen held: a 445's energies (history mask
   # 0x03F3) and load-survey parameters; a 500 with codes 0-16. Histories 6,
@@ -332,6 +338,7 @@ defmodule Simulator.Stores do
       block_bank(stores, profile, :history, selections.history, now, anchor),
       block_bank(stores, profile, :snapshot, selections.snapshot, now, anchor),
       survey_bank(stores, profile, selections, now, anchor),
+      demand_bank(profile, anchor),
       %{
         stored.history.available => stores.histories,
         stored.snapshot.available => stores.snapshots
@@ -393,6 +400,42 @@ defmodule Simulator.Stores do
     |> Map.merge(mask_bank(survey.mask, MapSet.to_list(stores.parameters)))
     |> Map.merge(%{survey.available => stores.days, survey.interval => stores.interval})
     |> Map.merge(Map.new(survey.requires, fn {key, r} -> {r.address, stores.settings[key]} end))
+  end
+
+  # contract: test/simulator/stores_test.exs "bank/5"
+  @doc """
+  The maximum demands a meter of `profile` anchored at meter-clock time
+  `anchor` holds, by key: its value, and when it was reached, nil where none
+  is recorded (stamp 0).
+  """
+  @spec demands(Profile.t(), NaiveDateTime.t()) :: demands()
+  def demands(%Profile{stored: %{max_demand: %{stamp: stamp, registers: registers}}}, anchor) do
+    last = length(registers) - 1
+
+    for {r, i} <- Enum.with_index(registers), into: %{} do
+      at = NaiveDateTime.add(anchor, -900 * (i + 1))
+
+      # A meter anchored before its epoch has recorded none.
+      if i == last or not NaiveDateTime.after?(at, stamp.epoch),
+        do: {r.key, {Decimal.new(0), nil}},
+        else: {r.key, {Decimal.mult(Decimal.new("1.25"), i + 1), at}}
+    end
+  end
+
+  defp demand_bank(%Profile{stored: %{max_demand: demand}} = profile, anchor) do
+    held = demands(profile, anchor)
+
+    demand.registers
+    |> Enum.map(fn r ->
+      {value, at} = held[r.key]
+      stamp = Map.put(demand.stamp, :address, r.stamp_address)
+      stamp_words = if at, do: stamp_bank(stamp, at), else: at_address(r.stamp_address, [0, 0])
+      Map.merge(f32_bank(r, value), stamp_words)
+    end)
+    |> Enum.reduce(
+      mask_bank(demand.mask, Enum.map(demand.registers, & &1.mask_bit)),
+      &Map.merge(&2, &1)
+    )
   end
 
   defp held(%__MODULE__{unended: :zero}, values, _elapsed_s, _minutes), do: values

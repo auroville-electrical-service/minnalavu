@@ -175,10 +175,14 @@ defmodule Simulator.Meter do
 
   @doc """
   What the meter holds at host time `host_ms` for history or snapshot `n`,
-  or load-survey `{day, parameter}`. See `Simulator.Stores`.
+  or load-survey `{day, parameter}`, or its maximum demands (`n` nil). See
+  `Simulator.Stores`.
   """
-  @spec stored(t(), :history | :snapshot | :load_survey, term(), integer()) ::
-          {:ok, Stores.entry() | Stores.day()} | :none
+  @spec stored(t(), :history | :snapshot | :load_survey | :max_demand, term(), integer()) ::
+          {:ok, Stores.entry() | Stores.day() | Stores.demands()} | :none
+  def stored(%__MODULE__{} = meter, :max_demand, nil, _host_ms),
+    do: {:ok, Stores.demands(meter.profile, started(meter))}
+
   def stored(%__MODULE__{} = meter, :load_survey, {day, parameter}, host_ms),
     do:
       Stores.day(

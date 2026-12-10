@@ -167,6 +167,13 @@ defmodule Alavi.Copy.Stores do
       mask_span(mask) ++ Enum.map(registers, &{&1.address, 2})
   end
 
+  # contract: test/alavi/copy/stores_test.exs "runs/1"
+  @doc "The spans of the current maximum demands: the mask, and each register's value and stamp."
+  @spec demand_spans(Stored.demand()) :: [{0..0xFFFF, pos_integer()}]
+  def demand_spans(%{mask: mask, registers: registers}) do
+    mask_span(mask) ++ Enum.flat_map(registers, &[{&1.address, 2}, {&1.stamp_address, 2}])
+  end
+
   defp mask_span(nil), do: []
   defp mask_span(%{address: address, type: type}), do: [{address, mask_words(type)}]
 

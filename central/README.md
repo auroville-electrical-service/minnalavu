@@ -568,6 +568,12 @@ keep the key as a pointer and read through it later.
   from UTC is in `health.meter_clock_offsets`, and where that offset jumped
   in `health.meter_clock_steps`. One meter's quantity over a span is found
   on the store's key.
+- `meter_stores.max_demand` and `meter_stores.max_demand_conflicts`: the
+  same for each quantity's maximum demand, a power in its profile version's
+  unit (`kW`, `kVA`; `W`, `VA` on a 500), never energy. `meter_time` is the
+  meter's own local time of that maximum, so a demand that rises within a
+  month is a new row: a reader takes the latest per quantity in each billing
+  period.
 
 The evidence of each copy (slot, address, batch, request) stays in
 `health.stored_entries`.
@@ -668,7 +674,8 @@ filled on request, as the operator.
     SELECT * FROM admin.copy_holes(since => '2026-10-01');   -- meter-clock time
 
 lists, per meter copied now whose clock has been read and per store its
-profile copies, each day (a month, for history) between the store's oldest
+profile copies but `max_demand` (stamped by each maximum's own time, so a
+day without one is no hole), each day (a month, for history) between the store's oldest
 entry of the serial (or `since`, if later) and its newest that holds no entry,
 with `gone` (a fill result showed the meter no longer held it) and
 `pending_request` (a fill offered now that will copy it). A store with no
@@ -682,7 +689,9 @@ does it with the `minnalavu-ops` skill (`skills/minnalavu-ops/copy-holes.md`).
 
 asks the collector to copy what its meters hold of those stores in the
 range (from, to excluded), in its copy window. Each meter must be copied by
-that collector now; anything else is refused with SQLSTATE 22023. The
+that collector now, and `max_demand` is not a store a fill names (a collector
+reads it whole at each copy visit); anything else is refused with SQLSTATE
+22023. The
 collector sends the entries with the request's id (linked in
 `jobs.request_stored_entries`, an entry the store already held among them)
 and one `fill_results` item per meter and store: what of the range the meter

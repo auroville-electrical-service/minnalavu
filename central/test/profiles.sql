@@ -26,15 +26,16 @@ LANGUAGE sql AS $$
 $$;
 
 -- A profile file's stored quantities as 'store key table address-or-#parameter
--- type word_order unit kind': history, snapshot, then the load survey, each in
--- the file's order (by address, and by parameter number).
+-- type word_order unit kind': history, snapshot, the load survey, then the
+-- maximum demands, each in the file's order (by address, and by parameter
+-- number).
 CREATE FUNCTION pg_temp.file_stored(document jsonb) RETURNS text
 LANGUAGE sql AS $$
   SELECT string_agg(line, '; ' ORDER BY o, i)
   FROM (
     SELECT o, i, format('%s %s %s %s %s %s %s %s', s, r ->> 'key', r ->> 'table', r ->> 'address',
                         r ->> 'type', r ->> 'word_order', r ->> 'unit', r ->> 'kind') AS line
-    FROM (VALUES (1, 'history'), (2, 'snapshot')) st (o, s)
+    FROM (VALUES (1, 'history'), (2, 'snapshot'), (4, 'max_demand')) st (o, s)
     CROSS JOIN LATERAL jsonb_array_elements(document -> 'stored' -> s -> 'registers')
       WITH ORDINALITY e (r, i)
     UNION ALL
@@ -132,9 +133,10 @@ SELECT pg_temp.is(
     SELECT string_agg(DISTINCT format('%s %s', store, kind), ', ')
     FROM store.profile_stored
   ),
-  'history cumulative, load_survey instantaneous, load_survey interval, snapshot cumulative',
+  'history cumulative, load_survey instantaneous, load_survey interval, max_demand demand, '
+  || 'snapshot cumulative',
   'the profiles'' histories and snapshots are cumulative; their load surveys interval energy '
-  || 'and instantaneous values'
+  || 'and instantaneous values; their maximum demands demand'
 );
 
 SELECT pg_temp.is(
@@ -281,7 +283,8 @@ SELECT pg_temp.is(
 );
 
 -- The kind rules: only a cumulative quantity may be
--- differenced as energy, and energy per interval is never one.
+-- differenced as energy, energy per interval is never one, and a demand is
+-- kept in max_demand and nowhere else.
 SELECT
   pg_temp.is(
     pg_temp.load(d), '23514: new row for relation "profile_stored" violates check '
@@ -301,17 +304,25 @@ FROM (
   (
     pg_temp.stored(pg_temp.later(:'p500', 2), 'snapshot', 0, 'kind', '"interval"'),
     'profile_stored_interval_only_in_load_survey', 'an interval quantity in a snapshot'
+  ),
+  (
+    pg_temp.stored(pg_temp.later(:'p440', 2), 'history', 0, 'kind', '"demand"'),
+    'profile_stored_demand_only_in_max_demand', 'a demand quantity in a history'
+  ),
+  (
+    pg_temp.stored(pg_temp.later(:'p500', 2), 'load_survey', 0, 'kind', '"demand"'),
+    'profile_stored_demand_only_in_max_demand', 'a demand quantity in the load survey'
+  ),
+  (
+    pg_temp.stored(pg_temp.later(:'p440', 2), 'max_demand', 0, 'kind', '"cumulative"'),
+    'profile_stored_demand_only_in_max_demand', 'a cumulative quantity in max_demand'
   )
 ) c (d, con, what);
 
 SELECT pg_temp.is(
-  pg_temp.load(pg_temp.stored(pg_temp.stored(
-    pg_temp.later(:'p440', 2), 'history', 0, 'kind',
-    '"demand"'
-  ),
-  'load_survey', 0, 'kind', '"demand"')),
+  pg_temp.load(pg_temp.later(:'p440', 2) #- '{stored,max_demand}'),
   'new',
-  'and accepts a demand quantity in a history and in the load survey'
+  'and accepts a file with no max_demand, as files before it had none'
 );
 
 SELECT pg_temp.ok(pg_temp.load(d) LIKE state || ': %', 'a profile file is refused: ' || what)

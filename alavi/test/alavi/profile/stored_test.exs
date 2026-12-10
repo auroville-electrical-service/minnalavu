@@ -45,6 +45,24 @@ defmodule Alavi.Profile.StoredTest do
                %{key: "logger_type", address: 5001, value: 2},
                %{key: "energy_storage_type", address: 1844, value: 0}
              ] = p500.stored.load_survey.requires
+
+      assert %{
+               stamp: %{word_order: :low_first, epoch: ~N[1988-01-01 00:00:00]},
+               mask: %{address: 51, type: :u16},
+               registers: [
+                 %{key: "active_demand_import", address: 239, stamp_address: 241, mask_bit: 0}
+                 | _
+               ]
+             } = p440.stored.max_demand
+
+      assert %{stamp: %{word_order: :high_first}, mask: nil} = p500.stored.max_demand
+
+      assert Enum.map(p500.stored.max_demand.registers, &{&1.key, &1.unit, &1.kind}) == [
+               {"active_demand_import", "W", :demand},
+               {"active_demand_export", "W", :demand},
+               {"apparent_demand_import", "VA", :demand},
+               {"apparent_demand_export", "VA", :demand}
+             ]
     end
 
     test "a load-survey requirement is a cited u16 with a value, its key used once" do
@@ -81,6 +99,36 @@ defmodule Alavi.Profile.StoredTest do
 
       assert {:error, message} = Profile.parse(history)
       assert message =~ "only the load survey is per interval"
+    end
+
+    test "a demand is in max_demand and only there, and each names its stamp's address" do
+      history =
+        change(json("elite_440"), ["stored", "history", "registers", 0, "kind"], "demand")
+
+      assert {:error, message} = Profile.parse(history)
+      assert message =~ "only max_demand holds a demand"
+
+      cumulative =
+        change(json("elite_500"), ["stored", "max_demand", "registers", 0, "kind"], "cumulative")
+
+      assert {:error, message} = Profile.parse(cumulative)
+      assert message =~ "a max_demand quantity must be a demand"
+
+      {_, bare} =
+        pop_in(json("elite_500"), [
+          "stored",
+          "max_demand",
+          "registers",
+          Access.at(0),
+          "stamp_address"
+        ])
+
+      assert {:error, message} = Profile.parse(bare)
+      assert message =~ "stamp_address"
+
+      placed = change(json("elite_440"), ["stored", "max_demand", "stamp", "address"], 241)
+      assert {:error, message} = Profile.parse(placed)
+      assert message =~ "unknown field(s) address"
     end
 
     test "every register has a mask bit exactly when its block has a mask" do
@@ -121,6 +169,7 @@ defmodule Alavi.Profile.StoredTest do
       {:ok, %{stored: stored}} = Profile.parse(json("elite_440"))
       assert Stored.section(stored, :snapshot).selector == :snapshot
       assert Stored.section(stored, :load_survey).day == :load_survey_day
+      assert Stored.section(stored, :max_demand).mask.address == 51
     end
   end
 end

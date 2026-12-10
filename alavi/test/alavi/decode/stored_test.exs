@@ -92,6 +92,26 @@ defmodule Alavi.Decode.StoredTest do
       end
     end
 
+    test "every maximum demand gives the fixture's entries, each at its own time", ctx do
+      for c <- ctx.fixture["max_demand"] do
+        demand = profile(ctx, c).stored.max_demand
+
+        registers =
+          Map.new(c["registers"], fn {k, w} -> {k, %{value: w["value"], stamp: w["stamp"]}} end)
+
+        assert {:ok, decoded} = Decode.demand(demand, c["mask_words"], registers), c["why"]
+
+        assert Enum.map(decoded.entries, fn {k, t, v} ->
+                 %{"register_key" => k, "meter_time" => iso(t), "value" => text(v)}
+               end) == c["entries"],
+               c["why"]
+
+        assert decoded.unsupported == c["unsupported"], c["why"]
+        assert decoded.unrecorded == c["unrecorded"], c["why"]
+        assert decoded.not_finite == c["not_finite"], c["why"]
+      end
+    end
+
     test "the current day read whole, past the meter's clock, is refused", ctx do
       c = Enum.find(ctx.fixture["load_survey"], & &1["clock_words"])
       profile = profile(ctx, c)

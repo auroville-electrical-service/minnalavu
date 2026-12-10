@@ -1,6 +1,6 @@
 import type { IdentifiedMeter, MeterClockRead, StoredEntry } from "./batch";
 import { err, ok, type Result } from "./result";
-import { type BlockEntry, decodeStamp, type SurveyDay } from "./stored-decode";
+import { type BlockEntry, type DemandRead, decodeStamp, type SurveyDay } from "./stored-decode";
 import type { Stamp } from "./stored-profile";
 
 // What a copy sends, from what `stored-decode` decoded. The meter's `profileVersion` must be the
@@ -42,6 +42,22 @@ export const dayEntries = (
     intervalS: day.intervalS,
     value: e.value,
     slot,
+    copiedAt,
+  }));
+
+// contract: test/copied.test.ts "demandEntries"
+/** The current maximum demands, each at its own time of maximum: read with no selector, so no slot. */
+export const demandEntries = (
+  meter: IdentifiedMeter,
+  copiedAt: Date,
+  read: Pick<DemandRead, "entries">,
+): readonly StoredEntry[] =>
+  read.entries.map((e) => ({
+    meter,
+    store: "max_demand",
+    registerKey: e.registerKey,
+    meterTime: e.meterTime,
+    value: e.value,
     copiedAt,
   }));
 

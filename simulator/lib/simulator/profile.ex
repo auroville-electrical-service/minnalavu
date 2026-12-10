@@ -81,7 +81,25 @@ defmodule Simulator.Profile do
             %{number: non_neg_integer(), key: String.t(), unit: String.t(), kind: kind()}
           ]
         }
-  @type stored :: %{history: block(), snapshot: block(), load_survey: survey()}
+  @type demand_register :: %{
+          key: String.t(),
+          address: 0..0xFFFF,
+          stamp_address: 0..0xFFFF,
+          word_order: order(),
+          mask_bit: non_neg_integer() | nil
+        }
+  @typedoc "Each register's stamp counts as `stamp` says, at the register's `stamp_address`."
+  @type demand :: %{
+          stamp: %{word_order: order(), epoch: NaiveDateTime.t()},
+          mask: mask() | nil,
+          registers: [demand_register()]
+        }
+  @type stored :: %{
+          history: block(),
+          snapshot: block(),
+          load_survey: survey(),
+          max_demand: demand()
+        }
   @typedoc "`meter_clock` and `stored` are nil for a profile without them."
   @type t :: %__MODULE__{
           name: String.t(),
@@ -115,8 +133,31 @@ defmodule Simulator.Profile do
   defp optional(nil, _parse), do: nil
   defp optional(entry, parse), do: parse.(entry)
 
-  defp stored(%{"history" => history, "snapshot" => snapshot, "load_survey" => survey}),
-    do: %{history: block(history), snapshot: block(snapshot), load_survey: survey(survey)}
+  defp stored(%{
+         "history" => history,
+         "snapshot" => snapshot,
+         "load_survey" => survey,
+         "max_demand" => demand
+       }) do
+    %{
+      history: block(history),
+      snapshot: block(snapshot),
+      load_survey: survey(survey),
+      max_demand: demand(demand)
+    }
+  end
+
+  defp demand(%{"stamp" => %{"type" => "u32"} = stamp, "registers" => registers} = entry) do
+    %{
+      stamp: %{
+        word_order: word_order(stamp["word_order"]),
+        epoch: NaiveDateTime.from_iso8601!(stamp["epoch"])
+      },
+      mask: entry |> Map.get("mask") |> optional(&mask/1),
+      registers:
+        Enum.map(registers, &Map.put(stored_register(&1), :stamp_address, &1["stamp_address"]))
+    }
+  end
 
   defp block(%{"available" => available, "stamp" => stamp, "registers" => registers} = entry) do
     %{

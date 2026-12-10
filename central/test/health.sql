@@ -65,7 +65,7 @@ CREATE FUNCTION pg_temp.reading(serial text, batch uuid, ago interval, unit inte
 LANGUAGE sql AS $$
   INSERT INTO store.readings
   SELECT serial, 'active_energy_import', now() - ago, 1.0, 'elite_440', '10.0.0.1', 502, unit,
-         b.collector_id, batch, 'ELITE440-445', 2
+         b.collector_id, batch, 'ELITE440-445', 3
   FROM store.batches b WHERE b.batch_id = batch
 $$;
 
@@ -77,7 +77,7 @@ RETURNS void
 LANGUAGE sql AS $$
   INSERT INTO store.missed_reads
   SELECT serial, 'active_energy_import', now() - ago, reason, NULL, NULL, 3, NULL, 'elite_440',
-         '10.0.0.1', 502, unit, b.collector_id, batch, 2
+         '10.0.0.1', 502, unit, b.collector_id, batch, 3
   FROM store.batches b WHERE b.batch_id = batch
 $$;
 
@@ -225,7 +225,7 @@ SELECT
   '10.0.0.2', 502, unit, 'sqlh_d', (
     SELECT batch FROM b
     WHERE collector = 'sqlh_d'
-  ), 2
+  ), 3
 FROM (VALUES (1, '40 minutes'::interval), (2, '20 minutes')) v (unit, ago);
 INSERT INTO store.readings
 SELECT
@@ -234,7 +234,7 @@ SELECT
     SELECT batch FROM b
     WHERE collector = 'sqlh_d'
   ),
-  'ELITE440-445', 2;
+  'ELITE440-445', 3;
 
 -- SQLH-0003 read at unit 7 of its own endpoint; SQLH-0007 read through
 -- sqlh_d at the host and port its endpoint has under sqlh_b; SQLH-0005 read
@@ -390,10 +390,10 @@ SAVEPOINT moved;
 INSERT INTO store.readings
 SELECT 'SQLT-0002', 'active_energy_import', now() - interval '5 minutes', 1.0, 'elite_440',
 '10.0.0.3', 502, 1, 'sqlh_d', (SELECT batch FROM b WHERE collector = 'sqlh_d'),
-'ELITE440-445', 2;
+'ELITE440-445', 3;
 INSERT INTO store.missed_reads
 SELECT NULL, 'active_energy_import', now() - interval '15 minutes', 'decode', NULL, NULL, 3, NULL,
-'elite_440', '10.0.0.3', 502, 1, 'sqlh_d', (SELECT batch FROM b WHERE collector = 'sqlh_d'), 2;
+'elite_440', '10.0.0.3', 502, 1, 'sqlh_d', (SELECT batch FROM b WHERE collector = 'sqlh_d'), 3;
 SELECT pg_temp.is(
 (SELECT format('%s %s', last_reading_at = now() - interval '5 minutes',
 last_missed_read_at = now() - interval '15 minutes')
@@ -418,7 +418,7 @@ SELECT admin.change_target('sqlh_r_ep', 1, now() - interval '1 hour', 'elite_440
 INSERT INTO store.readings
 SELECT 'SQLT-0003', 'active_energy_import', now() - ago, 1.0, 'elite_440',
 '10.0.0.4', 502, 1, 'sqlh_d', (SELECT batch FROM b WHERE collector = 'sqlh_d'),
-'ELITE440-445', 2
+'ELITE440-445', 3
 FROM (VALUES ('30 hours'::interval), ('3 hours')) v (ago);
 SELECT pg_temp.is(
 (SELECT (last_reading_at = now() - interval '30 hours')::text
@@ -479,12 +479,12 @@ SELECT admin.register_meter(serial => 'SQLT-0010', valid_from => now() - interva
 endpoint_id => 'sqlh_d_ep', unit_id => 10);
 INSERT INTO store.readings
 SELECT 'SQLT-G' || unit, 'active_energy_import', now() - ago, 1.0, 'elite_440', '10.0.0.5', 502,
-unit, 'sqlh_d', (SELECT batch FROM b WHERE collector = 'sqlh_d'), 'ELITE440-445', 2
+unit, 'sqlh_d', (SELECT batch FROM b WHERE collector = 'sqlh_d'), 'ELITE440-445', 3
 FROM (VALUES (1, '3 hours'::interval), (2, '5 hours')) v (unit, ago);
 INSERT INTO store.missed_reads
 SELECT NULL, 'active_energy_import', now() - interval '10 minutes', 'unreachable', NULL, NULL, 3,
 NULL, 'elite_440', '10.0.0.5', 502, unit, 'sqlh_d',
-(SELECT batch FROM b WHERE collector = 'sqlh_d'), 2
+(SELECT batch FROM b WHERE collector = 'sqlh_d'), 3
 FROM unnest(ARRAY[1, 2, 3]) unit;
 
 SELECT pg_temp.is(
@@ -526,7 +526,7 @@ SELECT pg_temp.is(pg_temp.keys('meter_never_read', 'SQLT-0010'),
 INSERT INTO store.missed_reads
 SELECT NULL, 'active_energy_import', now() - interval '5 minutes', 'unreachable', NULL, 'closed',
 3, NULL, 'elite_440', '10.0.0.5', 502, unit, 'sqlh_d',
-(SELECT batch FROM b WHERE collector = 'sqlh_d'), 2
+(SELECT batch FROM b WHERE collector = 'sqlh_d'), 3
 FROM unnest(ARRAY[1, 2, 3]) unit;
 
 SELECT pg_temp.is(
@@ -579,7 +579,7 @@ SAVEPOINT old_address;
 INSERT INTO store.readings
 SELECT 'SQLS-A', 'active_energy_import', now() - interval '11 minutes', 1.0, 'elite_440',
 '10.0.0.2', 502, 2, 'sqlh_d', (SELECT batch FROM b WHERE collector = 'sqlh_d'),
-'ELITE440-445', 2;
+'ELITE440-445', 3;
 SELECT pg_temp.ok(
 (SELECT silent FROM health.targets WHERE endpoint_id = 'sqlh_m_ep' AND unit_id = 2),
 'a reading at an address the endpoint no longer had does not count for its target');
@@ -838,7 +838,7 @@ ago interval, meter_now timestamp)
 RETURNS void
 LANGUAGE sql AS $$
   INSERT INTO store.meter_clock_reads
-  SELECT e.collector_id, e.host, e.port, unit, now() - ago, serial, profile, 2, meter_now - ago,
+  SELECT e.collector_id, e.host, e.port, unit, now() - ago, serial, profile, 3, meter_now - ago,
          b.batch
   FROM registry.endpoint_history e JOIN b ON b.collector = e.collector_id
   WHERE e.endpoint_id = endpoint AND e.period @> now()
@@ -855,10 +855,10 @@ LANGUAGE sql AS $$
      product_code, slot, copied_at, endpoint_host, endpoint_port, unit_id, collector_id,
      batch_id)
   SELECT serial, copied.store, min(p.register_key), meter_time, 1.0,
-         CASE WHEN copied.store = 'load_survey' THEN 1800 END, copied.profile, 2, 'P', 0,
+         CASE WHEN copied.store = 'load_survey' THEN 1800 END, copied.profile, 3, 'P', 0,
          now(), 'h', 502, 1, 'sqlh_e', (SELECT batch FROM b WHERE collector = 'sqlh_e')
   FROM store.profile_stored p
-  WHERE (p.profile, p.version, p.store) = (copied.profile, 2, copied.store)
+  WHERE (p.profile, p.version, p.store) = (copied.profile, 3, copied.store)
 $$;
 
 -- sqlc_on copies since 200 days ago. sqlc_late was switched on 30 hours ago,
@@ -907,7 +907,7 @@ v (e, u, s, p, a, m);
 -- sqlc_on answers its polls: each of its meters was read 10 minutes ago.
 INSERT INTO store.readings
 SELECT s, 'active_energy_import', now() - interval '10 minutes', 1.0, p, 'sqlc_on', 502, u,
-'sqlh_e', (SELECT batch FROM b WHERE collector = 'sqlh_e'), 'P', 2
+'sqlh_e', (SELECT batch FROM b WHERE collector = 'sqlh_e'), 'P', 3
 FROM (VALUES (1, 'SQLC-0001', 'elite_440'), (2, 'SQLC-0002', 'elite_440'),
 (3, 'SQLC-0003', 'elite_440'), (4, 'SQLC-0004', 'elite_440'),
 (5, 'SQLC-0005', 'elite_440'), (7, 'SQLC-5001', 'elite_500')) v (u, s, p);
@@ -1055,7 +1055,7 @@ LANGUAGE sql AS $$
   INSERT INTO store.missed_reads
   SELECT NULL, 'active_energy_import', now() - interval '5 minutes', 'unreachable', NULL, NULL, 3,
          NULL, 'elite_440', 'sqlc_on', 502, unit, 'sqlh_e',
-         (SELECT batch FROM b WHERE collector = 'sqlh_e'), 2
+         (SELECT batch FROM b WHERE collector = 'sqlh_e'), 3
   FROM generate_series(first, last) unit
 $$;
 

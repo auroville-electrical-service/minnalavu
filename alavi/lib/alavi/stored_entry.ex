@@ -1,9 +1,10 @@
 defmodule Alavi.StoredEntry do
   @moduledoc """
   One quantity of one entry a meter stores (a billing history, a daily
-  snapshot, a load-survey interval), as a copy read it. Its identity is the
-  meter's own stamp, `meter_time`, never `slot`, the selector value it was
-  read at. `value` is decoded under `profile` at `profile_version`, whose
+  snapshot, a load-survey interval, a maximum demand), as a copy read it.
+  Its identity is the meter's own stamp, `meter_time`, never `slot`, the
+  selector value it was read at, nil only for a current maximum demand,
+  which is read with no selector. `value` is decoded under `profile` at `profile_version`, whose
   stored section gives `register_key` its unit and kind; `interval_s` is a
   load-survey entry's length, nil on any other. `request_id` names the fill
   request it was copied for, nil for a nightly copy.
@@ -29,7 +30,7 @@ defmodule Alavi.StoredEntry do
   ]
   defstruct @enforce_keys
 
-  @type store :: :history | :snapshot | :load_survey
+  @type store :: :history | :snapshot | :load_survey | :max_demand
 
   @typedoc "`copied_at` is the collector's UTC clock when the reply arrived."
   @type t :: %__MODULE__{
@@ -44,7 +45,7 @@ defmodule Alavi.StoredEntry do
           interval_s: pos_integer() | nil,
           register_key: String.t(),
           value: Decimal.t(),
-          slot: 0..0xFFFF,
+          slot: 0..0xFFFF | nil,
           copied_at: DateTime.t(),
           request_id: String.t() | nil
         }
@@ -63,12 +64,15 @@ defmodule Alavi.StoredEntry do
       "meter_time" => NaiveDateTime.to_iso8601(e.meter_time),
       "register_key" => e.register_key,
       "value" => Decimal.to_string(e.value, :normal),
-      "slot" => e.slot,
       "copied_at" => DateTime.to_iso8601(e.copied_at)
     }
+    |> slot(e.slot)
     |> interval(e.interval_s)
     |> request(e.request_id)
   end
+
+  defp slot(wire, nil), do: wire
+  defp slot(wire, slot), do: Map.put(wire, "slot", slot)
 
   defp interval(wire, nil), do: wire
   defp interval(wire, seconds), do: Map.put(wire, "interval_s", seconds)

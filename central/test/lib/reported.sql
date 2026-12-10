@@ -10,6 +10,6 @@ BEGIN
   INSERT INTO store.collectors (id) VALUES ('sqltest_seen') ON CONFLICT DO NOTHING;
   INSERT INTO store.batches VALUES (id, 'sqltest_seen', '2000-01-01Z', 'ntp', NULL, 1, 0);
   INSERT INTO store.readings VALUES (serial, 'active_energy_import', '2000-01-01Z', 1.0,
-    'elite_440', '192.0.2.1', 502, 1, 'sqltest_seen', id, 'ELITE440-445', 2);
+    'elite_440', '192.0.2.1', 502, 1, 'sqltest_seen', id, 'ELITE440-445', 3);
 END
 $$;

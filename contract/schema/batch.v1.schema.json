@@ -507,7 +507,6 @@
         "meter_time",
         "register_key",
         "value",
-        "slot",
         "copied_at"
       ],
       "properties": {
@@ -527,10 +526,10 @@
         "profile_version": { "$ref": "#/$defs/profile_version" },
         "store": {
           "description": "The profile version's stored section the entry was copied from.",
-          "enum": ["history", "snapshot", "load_survey"]
+          "enum": ["history", "snapshot", "load_survey", "max_demand"]
         },
         "meter_time": {
-          "description": "The entry's stamp: a history's or snapshot's date, a load-survey interval's start.",
+          "description": "The entry's stamp: a history's or snapshot's date, a load-survey interval's start, a maximum demand's own time of maximum.",
           "$ref": "#/$defs/meter_time"
         },
         "register_key": {
@@ -543,7 +542,7 @@
           "$ref": "#/$defs/decimal"
         },
         "slot": {
-          "description": "The selector value the entry was read at (a load survey's day selector; its parameter follows from register_key). Evidence only, never part of the entry's identity: a meter's slots shift as it stores new entries.",
+          "description": "The selector value the entry was read at (a load survey's day selector; its parameter follows from register_key). Evidence only, never part of the entry's identity: a meter's slots shift as it stores new entries. Every entry has one but a current maximum demand, which is read with no selector.",
           "$ref": "#/$defs/word"
         },
         "copied_at": {
@@ -552,18 +551,26 @@
         },
         "request_id": { "$ref": "#/$defs/request_id" }
       },
-      "if": { "required": ["store"], "properties": { "store": { "const": "load_survey" } } },
-      "then": {
-        "required": ["interval_s"],
-        "properties": {
-          "interval_s": {
-            "description": "The interval's length in seconds, as the meter's interval register gave it; meter_time is its start. Only a load-survey entry has one.",
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 86400
+      "allOf": [
+        {
+          "if": { "required": ["store"], "properties": { "store": { "const": "load_survey" } } },
+          "then": {
+            "required": ["interval_s"],
+            "properties": {
+              "interval_s": {
+                "description": "The interval's length in seconds, as the meter's interval register gave it; meter_time is its start. Only a load-survey entry has one.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 86400
+              }
+            }
           }
+        },
+        {
+          "if": { "required": ["store"], "properties": { "store": { "const": "max_demand" } } },
+          "else": { "required": ["slot"], "properties": { "slot": true } }
         }
-      }
+      ]
     },
     "meter_clock_read": {
       "description": "A read of a meter's clock register, and the collector's clock when the reply arrived.",

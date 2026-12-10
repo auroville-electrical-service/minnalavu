@@ -129,7 +129,7 @@ defmodule Alavi.Poller.FirmwareTest do
                          unit_id: 1,
                          meter_serial: "SIM-1",
                          profile: "elite_440",
-                         profile_version: 2
+                         profile_version: 3
                        } = read}
 
       assert near_start?(read.collector_at)

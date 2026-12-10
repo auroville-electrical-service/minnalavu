@@ -504,7 +504,7 @@ defmodule Alavi.BufferTest do
       assert Buffer.backlog(buffer).oldest == ~U[2026-11-01 00:00:04.000123Z]
     end
 
-    test "stored entries, meter-clock reads and fill results are kept, across a restart, the oldest by the collector's clock",
+    test "stored entries (a maximum demand with no slot among them), meter-clock reads and fill results are kept, across a restart, the oldest by the collector's clock",
          %{tmp_dir: dir} do
       entry = %StoredEntry{
         endpoint: %{host: "127.0.0.1", port: 5020},
@@ -546,6 +546,15 @@ defmodule Alavi.BufferTest do
 
       held = %{gone | store: :load_survey, gone_before: nil}
 
+      demand = %{
+        entry
+        | store: :max_demand,
+          meter_time: ~N[2026-11-08 19:15:00],
+          interval_s: nil,
+          register_key: "active_demand_import",
+          slot: nil
+      }
+
       clock = %MeterClockRead{
         endpoint: %{host: "127.0.0.1", port: 5020},
         unit_id: 1,
@@ -557,13 +566,15 @@ defmodule Alavi.BufferTest do
       }
 
       buffer = start!(dir)
-      :ok = Buffer.record(buffer, [entry, history])
+      :ok = Buffer.record(buffer, [entry, history, demand])
       :ok = Buffer.record(buffer, [clock])
       :ok = Buffer.record(buffer, [gone])
       :ok = Buffer.record(buffer, [held])
       buffer = restart!(dir)
 
-      assert {:ok, %Batch{events: [^entry, ^history, ^clock, ^gone, ^held]}} = Buffer.take(buffer)
+      assert {:ok, %Batch{events: [^entry, ^history, ^demand, ^clock, ^gone, ^held]}} =
+               Buffer.take(buffer)
+
       assert Buffer.backlog(buffer).oldest == ~U[2026-11-14 02:00:00.25Z]
     end
 

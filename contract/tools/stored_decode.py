@@ -36,7 +36,7 @@ from register_decode import (
 )
 
 type Json = None | bool | int | str | list[Json] | dict[str, Json]
-type Store = Literal["history", "snapshot", "load_survey"]
+type Store = Literal["history", "snapshot", "load_survey", "max_demand"]
 type Kind = Literal["cumulative", "interval", "demand", "instantaneous"]
 type MaskType = Literal["u16", "u32", "u64"]
 
@@ -49,6 +49,7 @@ DESCRIPTION_SENTENCES = (
     "A mask is an unsigned integer in its word order; bit n set means the entry with mask_bit n (history, snapshot) or parameter number n (load survey) is supported. named lists the set bits the profile names, unnamed the set bits it does not, which are never read.",
     "blocks: a history or snapshot entry as read after its selector write: the stamp, the mask where the profile has one, and each register's words. Each register whose mask bit is clear is unsupported, whatever its words; each other register decodes to an entry, or is not_finite when its words are a NaN or an infinity, which is no value.",
     "load_survey: one parameter of one day, as read after both selector writes: the day's stamp, the interval in minutes and the day's values, two words each, from the first interval of the day. Interval i starts at the day's stamp plus i intervals, and that start is its meter_time.",
+    "max_demand: each quantity's maximum demand as read, with no selector: the mask where the profile has one, and per register its value's words and its own stamp's words, the meter's local time of that maximum. A register whose mask bit is clear is unsupported; one whose stamp is 0, tested on the raw count before the epoch is added, is unrecorded, whatever its value; any other is an entry stamped at its own time, or not_finite.",
     "Where the meter's clock is given (the current day), an interval has ended when its end is no later than that clock, and values holds the ended intervals only, as many as whole intervals fit between the day's stamp and the clock (none before the stamp, the whole day at most): an Elite 500 refuses a read past the interval in progress with exception 02. Every ended interval is an entry; the day's other intervals, not read, are counted in not_ended. Any other number of values is wrong_word_count.",
     "Values are decimal strings as in register-decode.v1.json, and their unit and kind are the profile entry's.",
     "no_value: words that must give no value at all, with the error.",
@@ -56,11 +57,27 @@ DESCRIPTION_SENTENCES = (
 )
 DESCRIPTION = " ".join(DESCRIPTION_SENTENCES)
 
-STORES: tuple[Store, ...] = ("history", "snapshot", "load_survey")
+STORES: tuple[Store, ...] = ("history", "snapshot", "load_survey", "max_demand")
 KINDS: dict[str, Kind] = {
     k: k for k in ("cumulative", "interval", "demand", "instantaneous")
 }
-UNITS = frozenset(("Wh", "kWh", "varh", "kvarh", "VAh", "kVAh", "V", "A", "Hz"))
+UNITS = frozenset(
+    [
+        "Wh",
+        "kWh",
+        "varh",
+        "kvarh",
+        "VAh",
+        "kVAh",
+        "W",
+        "kW",
+        "VA",
+        "kVA",
+        "V",
+        "A",
+        "Hz",
+    ]
+)
 MASK_TYPES: dict[str, MaskType] = {"u16": "u16", "u32": "u32", "u64": "u64"}
 MASK_WIDTH: dict[MaskType, int] = {"u16": 1, "u32": 2, "u64": 4}
 SELECTORS = frozenset(
@@ -97,6 +114,13 @@ class Block:
 
 
 @dataclass(frozen=True)
+class Demand:
+    stamp: Stamp
+    mask: Mask | None
+    registers: tuple[Entry, ...]
+
+
+@dataclass(frozen=True)
 class Survey:
     stamp: Stamp
     mask: Mask
@@ -113,6 +137,7 @@ class Profile:
     history: Block
     snapshot: Block
     survey: Survey
+    demand: Demand
 
     @staticmethod
     def load(path: Path) -> "Profile":
@@ -136,10 +161,11 @@ class Profile:
                     history=block("history", stored["history"], cite),
                     snapshot=block("snapshot", stored["snapshot"], cite),
                     survey=survey_of(stored["load_survey"], cite),
+                    demand=demand_of(stored["max_demand"], cite),
                 )
             case _:
                 raise ValueError(
-                    f"{path}: not a profile with a version, meter_clock and stored history, snapshot and load_survey"
+                    f"{path}: not a profile with a version, meter_clock and stored history, snapshot, load_survey and max_demand"
                 )
 
     def block(self, store: Store) -> Block:
@@ -148,8 +174,8 @@ class Profile:
                 return self.history
             case "snapshot":
                 return self.snapshot
-            case "load_survey":
-                raise ValueError("the load survey is not a block")
+            case "load_survey" | "max_demand":
+                raise ValueError(f"{store} is not a block")
 
 
 def fields(raw: object) -> dict[str, object]:
@@ -194,6 +220,17 @@ def stamp(entry: object) -> Stamp:
             raise ValueError(f"not a stamp: {entry}")
 
 
+def stamp_encoding(entry: object) -> Stamp:
+    """A stamp with no address of its own: each register names its own."""
+    match fields(entry):
+        case {"type": "u32", "word_order": str(order), "epoch": str(epoch)} if not (
+            {"table", "address"} & set(fields(entry))
+        ):
+            return Stamp(WORD_ORDERS[order], datetime.fromisoformat(epoch))
+        case _:
+            raise ValueError(f"not a stamp encoding: {entry}")
+
+
 def mask(entry: object) -> Mask:
     match fields(entry):
         case {"table": "holding", "address": int(), "type": "u16"}:
@@ -219,12 +256,15 @@ def count(entry: object) -> None:
 
 def kind_of(store: Store, key: str, unit: str, kind: str) -> Kind:
     """The kind rules the catalog enforces: no cumulative quantity in the load
-    survey, and no interval quantity in any other store."""
+    survey, no interval quantity in any other store, and a demand quantity in
+    max_demand and nowhere else."""
     if unit not in UNITS:
         raise ValueError(f"{store} {key}: unknown unit {unit}")
     found = KINDS[kind]
-    if (found == "cumulative" and store == "load_survey") or (
-        found == "interval" and store != "load_survey"
+    if (
+        (found == "cumulative" and store == "load_survey")
+        or (found == "interval" and store != "load_survey")
+        or ((found == "demand") != (store == "max_demand"))
     ):
         raise ValueError(f"{store} {key}: kind {kind} is not allowed in {store}")
     return found
@@ -240,7 +280,9 @@ def register(store: Store, entry: object) -> Entry:
             "word_order": "low_first",
             "unit": str(unit),
             "kind": str(kind),
-        }:
+        } if (store == "max_demand") == isinstance(
+            fields(entry).get("stamp_address"), int
+        ):
             bit = fields(entry).get("mask_bit")
             assert bit is None or isinstance(bit, int)
             return Entry(key, kind_of(store, key, unit, kind), bit)
@@ -274,13 +316,37 @@ def block(store: Store, raw: object, cite: Callable[[object], object]) -> Block:
                 store,
                 [register(store, cite(e)) for e in items(entries)],
             )
-            if (found is None) != all(r.bit is None for r in registers):
-                raise ValueError(
-                    f"{store}: mask_bit on every register exactly when there is a mask"
-                )
+            masked(store, found, registers)
             return Block(stamp(cite(stamp_entry)), found, registers)
         case _:
             raise ValueError(f"not a {store} section: {raw}")
+
+
+def masked(store: Store, found: Mask | None, registers: tuple[Entry, ...]) -> None:
+    if (found is None) != all(r.bit is None for r in registers):
+        raise ValueError(
+            f"{store}: mask_bit on every register exactly when there is a mask"
+        )
+
+
+def demand_of(raw: object, cite: Callable[[object], object]) -> Demand:
+    match fields(raw):
+        case {"stamp": stamp_entry, "registers": entries} if set(fields(raw)) <= {
+            "stamp",
+            "mask",
+            "registers",
+        }:
+            found = (
+                None if "mask" not in fields(raw) else mask(cite(fields(raw)["mask"]))
+            )
+            registers = unique(
+                "max_demand",
+                [register("max_demand", cite(e)) for e in items(entries)],
+            )
+            masked("max_demand", found, registers)
+            return Demand(stamp_encoding(cite(stamp_entry)), found, registers)
+        case _:
+            raise ValueError(f"not a max_demand section: {raw}")
 
 
 def parameter(entry: object) -> Entry:
@@ -415,6 +481,16 @@ class SurveyCase:
 
 
 @dataclass(frozen=True)
+class DemandCase:
+    """Each register's value and the time of its maximum, None for a stamp of 0."""
+
+    profile: str
+    supported: list[str] | None
+    channels: dict[str, tuple[float, datetime | None]]
+    why: str
+
+
+@dataclass(frozen=True)
 class NoValue:
     profile: str
     field: str
@@ -447,6 +523,12 @@ STAMP_CASES = [
     StampCase(
         "elite_440", "load_survey.stamp", T("2026-11-13T00:00:00"), "a load-survey day"
     ),
+    StampCase(
+        "elite_440",
+        "max_demand.stamp",
+        T("2026-11-08T19:15:00"),
+        "the time of a maximum, low word first",
+    ),
     StampCase("elite_500", "meter_clock", T("2000-01-01T00:00:00"), "the epoch"),
     StampCase("elite_500", "meter_clock", T("2026-11-13T10:41:03"), "high word first"),
     StampCase(
@@ -461,6 +543,12 @@ STAMP_CASES = [
         "history.stamp",
         T("2026-10-01T00:04:57"),
         "a history minutes after midnight",
+    ),
+    StampCase(
+        "elite_500",
+        "max_demand.stamp",
+        T("2026-11-08T19:15:00"),
+        "the time of a maximum, high word first",
     ),
     StampCase(
         "elite_500", "snapshot.stamp", T("2026-09-24T00:00:00"), "a midnight snapshot"
@@ -490,6 +578,12 @@ MASK_CASES = [
         "load_survey",
         [0, 24, 28, 29],
         "power factor and the pulse counters: unnamed",
+    ),
+    MaskCase(
+        "elite_440",
+        "max_demand",
+        [0, 1, 4, 5, 6, 7, 8, 9],
+        "a 445's demands: the reactive ones (4 to 7) are unnamed",
     ),
     MaskCase("elite_500", "load_survey", [0, 1, 4, 5, 6], "net active (6) is unnamed"),
     MaskCase("elite_500", "load_survey", list(range(17)), "codes 0 to 16"),
@@ -571,9 +665,75 @@ BLOCK_CASES = [
     ),
 ]
 
+DEMAND_CASES = [
+    DemandCase(
+        "elite_440",
+        [
+            "active_demand_import",
+            "active_demand_export",
+            "apparent_demand_import",
+            "apparent_demand_export",
+        ],
+        {
+            "active_demand_import": (12.48, T("2026-11-08T19:15:00")),
+            "active_demand_export": (3.2, T("2026-11-21T13:30:00")),
+            "apparent_demand_import": (13.9, T("2026-11-08T19:15:00")),
+            "apparent_demand_export": (0.0, None),
+        },
+        "a 440's demands, each at its own time; an export never recorded has stamp 0 and is unrecorded",
+    ),
+    DemandCase(
+        "elite_440",
+        ["active_demand_import", "active_demand_export"],
+        {
+            "active_demand_import": (math.nan, T("2026-12-01T00:15:00")),
+            "active_demand_export": (math.nan, None),
+            "apparent_demand_import": (14.25, T("2026-12-02T10:00:00")),
+            "apparent_demand_export": (1.5, T("2026-12-02T11:00:00")),
+        },
+        "a clear mask bit is unsupported whatever its words; a stamp of 0 is unrecorded before its NaN is looked at",
+    ),
+    DemandCase(
+        "elite_500",
+        None,
+        {
+            "active_demand_import": (12480.0, T("2026-11-08T19:15:00")),
+            "active_demand_export": (3205.5, T("2026-11-21T13:30:00")),
+            "apparent_demand_import": (13912.75, T("2026-11-08T19:15:00")),
+            "apparent_demand_export": (0.0, None),
+        },
+        "a 500's demands in W and VA, high-first stamps from 2000; no mask in the profile",
+    ),
+    DemandCase(
+        "elite_500",
+        None,
+        {
+            "active_demand_import": (math.inf, T("2026-12-01T00:15:00")),
+            "active_demand_export": (0.0, T("2026-12-01T00:00:00")),
+            "apparent_demand_import": (math.nan, T("2026-12-01T00:15:00")),
+            "apparent_demand_export": (0.0, T("2026-12-01T00:00:00")),
+        },
+        "an infinity or a NaN under a stamp is not_finite; a zero demand with a stamp is an entry",
+    ),
+]
+
 BLOCK_NO_VALUE = [
     NoValue(
         "elite_440", "meter_clock", [1], "wrong_word_count", "one word for a stamp"
+    ),
+    NoValue(
+        "elite_500",
+        "max_demand.stamp",
+        [0, 0, 0],
+        "wrong_word_count",
+        "three words for a demand's stamp",
+    ),
+    NoValue(
+        "elite_440",
+        "max_demand.mask",
+        [0x3F3, 0],
+        "wrong_word_count",
+        "two words for a u16 mask",
     ),
     NoValue(
         "elite_500",
@@ -705,6 +865,8 @@ def stamp_field(p: Profile, field: str) -> Stamp:
             return p.snapshot.stamp
         case "load_survey.stamp":
             return p.survey.stamp
+        case "max_demand.stamp":
+            return p.demand.stamp
         case _:
             raise ValueError(f"no stamp {field}")
 
@@ -730,7 +892,7 @@ def stamp_case(profiles: dict[str, Profile], c: StampCase) -> dict[str, Json]:
 def store_mask(p: Profile, store: Store) -> tuple[Mask, tuple[Entry, ...]]:
     if store == "load_survey":
         return p.survey.mask, p.survey.parameters
-    found = p.block(store)
+    found = p.demand if store == "max_demand" else p.block(store)
     assert found.mask is not None
     return found.mask, found.registers
 
@@ -825,6 +987,55 @@ def survey_case(profiles: dict[str, Profile], c: SurveyCase) -> dict[str, Json]:
     }
 
 
+def demand_case(profiles: dict[str, Profile], c: DemandCase) -> dict[str, Json]:
+    p = find(profiles, c.profile)
+    d = p.demand
+    assert (c.supported is None) == (d.mask is None)
+    assert set(c.channels) == {r.key for r in d.registers}
+    zero = [0, 0]
+    registers = {
+        r.key: (
+            f32_words(c.channels[r.key][0]),
+            zero if (at := c.channels[r.key][1]) is None else stamp_words(d.stamp, at),
+        )
+        for r in d.registers
+    }
+    mask_field: dict[str, Json] = {}
+    if d.mask is not None and c.supported is not None:
+        bits = [
+            r.bit for r in d.registers if r.key in c.supported and r.bit is not None
+        ]
+        mask_field = {"mask_words": list[Json](mask_words(d.mask, bits))}
+    unsupported = [
+        k for k in registers if c.supported is not None and k not in c.supported
+    ]
+    unrecorded = [
+        k for k, (_, raw) in registers.items() if k not in unsupported and raw == zero
+    ]
+    read = {
+        k: (iso(meter_time(d.stamp, raw)), value(w))
+        for k, (w, raw) in registers.items()
+        if k not in unsupported and k not in unrecorded
+    }
+    return {
+        **head(p),
+        **mask_field,
+        "registers": {
+            k: {"value": list[Json](w), "stamp": list[Json](raw)}
+            for k, (w, raw) in registers.items()
+        },
+        "entries": [
+            {"register_key": k, "meter_time": t, "value": v}
+            for k, (t, v) in read.items()
+            if v is not None
+        ],
+        "unsupported": list[Json](unsupported),
+        "unrecorded": list[Json](unrecorded),
+        "not_finite": [k for k, (_, v) in read.items() if v is None],
+        "why": c.why,
+    }
+
+
 def width(p: Profile, field: str) -> int:
     match field.split("."):
         case [store, "mask"]:
@@ -878,6 +1089,7 @@ def fixture() -> dict[str, Json]:
         "masks": [mask_case(profiles, c) for c in MASK_CASES],
         "blocks": [block_case(profiles, c) for c in BLOCK_CASES],
         "load_survey": [survey_case(profiles, c) for c in SURVEY_CASES],
+        "max_demand": [demand_case(profiles, c) for c in DEMAND_CASES],
         "no_value": [no_value(profiles, c) for c in BLOCK_NO_VALUE],
     }
 

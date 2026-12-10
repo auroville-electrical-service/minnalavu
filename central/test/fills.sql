@@ -108,6 +108,12 @@ FROM (
     'refuses a store the meters do not keep'
   ),
   (
+    'sqltest_fill', ARRAY['SIM-445-0001'], ARRAY['max_demand'], '2026-08-01', '2026-11-02',
+    'operator', '3 days',
+    '22023: stores must name at least one of history, snapshot, load_survey, each once',
+    'refuses max_demand, which a collector reads whole at each visit'
+  ),
+  (
     'sqltest_fill', ARRAY['SIM-445-0001'], ARRAY['history'], '2026-11-02', '2026-11-02',
     'operator', '3 days',
     '22023: from_time must be before to_time, both whole seconds of the meters'' clock',
@@ -198,7 +204,7 @@ LANGUAGE sql AS $$
   SELECT jsonb_strip_nulls(jsonb_build_object(
     'endpoint', jsonb_build_object('host', '10.0.0.21', 'port', 502), 'unit_id', 1,
     'meter_serial', 'SIM-445-0001', 'product_code', 'ELITE440-445', 'profile', 'elite_440',
-    'profile_version', 2, 'store', store, 'meter_time', meter_time, 'register_key', register_key,
+    'profile_version', 3, 'store', store, 'meter_time', meter_time, 'register_key', register_key,
     'value', '1.5', 'slot', 2, 'copied_at', '2026-11-02T02:10:00Z', 'request_id', request,
     'interval_s', CASE WHEN store = 'load_survey' THEN 1800 END))
 $$;
@@ -355,6 +361,35 @@ SELECT pg_temp.is(
   'expired',
   'a fill not answered by its expiry has expired'
 );
+
+SELECT pg_temp.is(
+  pg_temp.ingest_error('collector_sqltest_fill', pg_temp.fills(
+    :'basic', '5e1f0000-0000-4000-8000-0000000000a9', '[]',
+    jsonb_build_array(pg_temp.result(
+      '5e1f0000-0000-4000-8000-000000000001', 'SIM-445-0001', 1, 'max_demand', null
+    ))
+  )),
+  'PT422: batch rejected: batch.fill_results[0].store must be one of history, snapshot, '
+  || 'load_survey',
+  'a fill result of max_demand is rejected, as no fill copies it'
+);
+
+-- Two maximum demands of SIM-445-0001 weeks apart: each is stamped by its own
+-- time of maximum, so the days between are no hole.
+INSERT INTO store.stored_entries
+(
+  meter_serial, store, register_key, meter_time, value, profile, profile_version, product_code,
+  copied_at, endpoint_host, endpoint_port, unit_id, collector_id, batch_id
+)
+SELECT
+  e.meter_serial, 'max_demand', 'active_demand_import', t, 12.5, e.profile, e.profile_version,
+  e.product_code, e.copied_at, e.endpoint_host, e.endpoint_port, e.unit_id, e.collector_id,
+  e.batch_id
+FROM (
+  SELECT * FROM store.stored_entries
+  WHERE meter_serial = 'SIM-445-0001' LIMIT 1
+) e
+CROSS JOIN (VALUES (timestamp '2026-08-03 19:15'), ('2026-10-21 13:30')) v (t);
 
 -- Holes of SIM-445-0001, the one copied meter whose clock has been read: its
 -- load survey holds 2026-10-28, 10-29 and 10-31; its history 07, 08 and 11.
