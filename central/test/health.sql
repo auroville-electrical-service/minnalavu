@@ -831,6 +831,12 @@ LANGUAGE sql AS $$
     valid_from => now() - interval '10 days', profile => profile, interval_ms => NULL, retry_ms => NULL)
 $$;
 
+-- The latest loaded version of a profile.
+CREATE FUNCTION pg_temp.current(profile text) RETURNS bigint
+LANGUAGE sql AS $$
+  SELECT max(v.version) FROM store.profile_versions v WHERE v.profile = current.profile
+$$;
+
 -- A meter-clock read `ago` at the endpoint's unit, through its collector's
 -- batch, by a meter whose clock reads meter_now now.
 CREATE FUNCTION pg_temp.clock(endpoint text, unit integer, serial text, profile text,
@@ -838,7 +844,7 @@ ago interval, meter_now timestamp)
 RETURNS void
 LANGUAGE sql AS $$
   INSERT INTO store.meter_clock_reads
-  SELECT e.collector_id, e.host, e.port, unit, now() - ago, serial, profile, 3, meter_now - ago,
+  SELECT e.collector_id, e.host, e.port, unit, now() - ago, serial, profile, pg_temp.current(profile), meter_now - ago,
          b.batch
   FROM registry.endpoint_history e JOIN b ON b.collector = e.collector_id
   WHERE e.endpoint_id = endpoint AND e.period @> now()
@@ -855,10 +861,10 @@ LANGUAGE sql AS $$
      product_code, slot, copied_at, endpoint_host, endpoint_port, unit_id, collector_id,
      batch_id)
   SELECT serial, copied.store, min(p.register_key), meter_time, 1.0,
-         CASE WHEN copied.store = 'load_survey' THEN 1800 END, copied.profile, 3, 'P', 0,
+         CASE WHEN copied.store = 'load_survey' THEN 1800 END, copied.profile, pg_temp.current(copied.profile), 'P', 0,
          now(), 'h', 502, 1, 'sqlh_e', (SELECT batch FROM b WHERE collector = 'sqlh_e')
   FROM store.profile_stored p
-  WHERE (p.profile, p.version, p.store) = (copied.profile, 3, copied.store)
+  WHERE (p.profile, p.version, p.store) = (copied.profile, pg_temp.current(copied.profile), copied.store)
 $$;
 
 -- sqlc_on copies since 200 days ago. sqlc_late was switched on 30 hours ago,
@@ -907,7 +913,7 @@ v (e, u, s, p, a, m);
 -- sqlc_on answers its polls: each of its meters was read 10 minutes ago.
 INSERT INTO store.readings
 SELECT s, 'active_energy_import', now() - interval '10 minutes', 1.0, p, 'sqlc_on', 502, u,
-'sqlh_e', (SELECT batch FROM b WHERE collector = 'sqlh_e'), 'P', 3
+'sqlh_e', (SELECT batch FROM b WHERE collector = 'sqlh_e'), 'P', pg_temp.current(p)
 FROM (VALUES (1, 'SQLC-0001', 'elite_440'), (2, 'SQLC-0002', 'elite_440'),
 (3, 'SQLC-0003', 'elite_440'), (4, 'SQLC-0004', 'elite_440'),
 (5, 'SQLC-0005', 'elite_440'), (7, 'SQLC-5001', 'elite_500')) v (u, s, p);

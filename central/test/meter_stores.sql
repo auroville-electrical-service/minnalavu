@@ -168,7 +168,10 @@ SELECT
   q.version, 'any', 1, now(), '10.0.0.70', 502, 1, 'sqltest_ms_all',
   'b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0'
 FROM store.profile_stored q
-WHERE q.version = 3;
+WHERE q.version = (
+  SELECT max(v.version) FROM store.profile_versions v
+  WHERE v.profile = q.profile
+);
 
 SELECT pg_temp.is(
   (
@@ -208,13 +211,21 @@ SELECT pg_temp.is(
     )
   FROM meter_stores.load_survey
   WHERE meter_serial LIKE 'ALL-%'),
-  (SELECT
-    string_agg(
-      format('ALL-%s %s %s', profile, register_key, unit), ', '
-      ORDER BY 'ALL-' || profile, register_key
-    )
-  FROM store.profile_stored
-  WHERE version = 3 AND store = 'load_survey'),
+  (
+    SELECT
+      string_agg(
+        format('ALL-%s %s %s', profile, register_key, unit), ', '
+        ORDER BY 'ALL-' || profile, register_key
+      )
+    FROM store.profile_stored
+    WHERE
+      version
+      = (
+        SELECT max(v.version) FROM store.profile_versions v
+        WHERE v.profile = profile_stored.profile
+      )
+      AND store = 'load_survey'
+  ),
   'every load-survey quantity of each profile is shown, once'
 );
 
@@ -228,8 +239,8 @@ SELECT pg_temp.is(
   WHERE meter_serial LIKE 'ALL-%'),
   'ALL-elite_440 active_demand_export kW, ALL-elite_440 active_demand_import kW, '
   || 'ALL-elite_440 apparent_demand_export kVA, ALL-elite_440 apparent_demand_import kVA, '
-  || 'ALL-elite_500 active_demand_export W, ALL-elite_500 active_demand_import W, '
-  || 'ALL-elite_500 apparent_demand_export VA, ALL-elite_500 apparent_demand_import VA',
+  || 'ALL-elite_500 active_demand_export kW, ALL-elite_500 active_demand_import kW, '
+  || 'ALL-elite_500 apparent_demand_export kVA, ALL-elite_500 apparent_demand_import kVA',
   'every maximum demand of each profile is shown, once, in its own power unit'
 );
 

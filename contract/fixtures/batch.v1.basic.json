@@ -31,7 +31,7 @@
       "meter_serial": "SIM-500-0001",
       "product_code": "E500C-5102",
       "profile": "elite_500",
-      "profile_version": 3,
+      "profile_version": 4,
       "register_key": "active_energy_export",
       "timestamp": "2026-11-01T00:00:01Z",
       "value": "1234.5"
@@ -103,7 +103,7 @@
       "meter_serial": "SIM-500-0001",
       "product_code": "E500C-5102",
       "profile": "elite_500",
-      "profile_version": 3,
+      "profile_version": 4,
       "store": "snapshot",
       "meter_time": "2026-11-01T00:00:00",
       "register_key": "active_energy_export",

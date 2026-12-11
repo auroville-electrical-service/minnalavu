@@ -1077,9 +1077,9 @@ defmodule Alavi.EndToEndTest do
     copy_ended!(port, :done)
     await!("the buffer emptied", fn -> Buffer.backlog(Buffer).events == 0 end)
 
-    for {meter, serial, profile, product} <- [
-          {m440, s440, "elite_440", "ELITE440-445"},
-          {m500, s500, "elite_500", "E500C-5102"}
+    for {meter, serial, profile, version, product} <- [
+          {m440, s440, "elite_440", 3, "ELITE440-445"},
+          {m500, s500, "elite_500", 4, "E500C-5102"}
         ] do
       held = held(meter, start)
       assert entries!("store.stored_entries", serial) == held
@@ -1087,7 +1087,11 @@ defmodule Alavi.EndToEndTest do
       kinds = profile_kinds(profile)
       rows = kinds!(serial)
       assert Enum.all?(rows, &(&1["kind"] == kinds[{&1["store"], &1["register_key"]}]))
-      assert Enum.all?(rows, &match?(%{"profile_version" => 3, "product_code" => ^product}, &1))
+
+      assert Enum.all?(
+               rows,
+               &match?(%{"profile_version" => ^version, "product_code" => ^product}, &1)
+             )
 
       # Once riding the first round's names, then at the visit's start and end: the
       # meter's own clock, read within the test's run of its start.
@@ -1096,7 +1100,7 @@ defmodule Alavi.EndToEndTest do
       assert length(clocks) == 3
 
       assert Enum.all?(clocks, fn %{"at" => at} = read ->
-               read["profile"] == profile and read["profile_version"] == 3 and
+               read["profile"] == profile and read["profile_version"] == version and
                  NaiveDateTime.diff(NaiveDateTime.from_iso8601!(at), at_start) in 0..300
              end)
 

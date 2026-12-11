@@ -68,7 +68,7 @@ SELECT pg_temp.is(
   FROM store.stored_entries s),
   'elite_440 3 ELITE440-445 1 2026-11-01 00:00:04+00 - 10.0.0.21 502 1 sqltest_st; '
   || 'elite_440 3 ELITE440-445 1 2026-11-01 00:00:05+00 - 10.0.0.21 502 1 sqltest_st; '
-  || 'elite_500 3 E500C-5102 1 2026-11-01 00:00:06+00 - 10.0.0.21 502 3 sqltest_st',
+  || 'elite_500 4 E500C-5102 1 2026-11-01 00:00:06+00 - 10.0.0.21 502 3 sqltest_st',
   'stored entries keep their profile version, slot, copy time, where they came from, and the '
   || 'calling collector'
 );
@@ -422,7 +422,7 @@ SELECT pg_temp.is(
     '{"path": ["stored_entries", 2, "register_key"], "value": "net_energy"}'
   )),
   'PT422: batch rejected: batch.stored_entries[2].register_key is not a snapshot quantity of '
-  || 'profile elite_500 version 3',
+  || 'profile elite_500 version 4',
   'an entry of a quantity its profile version does not hold is rejected, naming the field'
 );
 
@@ -432,13 +432,13 @@ SELECT pg_temp.is(
     'f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1',
     '[{"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 3,
        "meter_serial": "SIM-500-0001", "product_code": "E500C-5102", "profile": "elite_500",
-       "profile_version": 3, "store": "load_survey", "meter_time": "2026-10-31T23:45:00",
+       "profile_version": 4, "store": "load_survey", "meter_time": "2026-10-31T23:45:00",
        "interval_s": 900, "register_key": "active_energy_import_l1", "value": "12.5", "slot": 1,
        "copied_at": "2026-11-01T00:00:06Z"}]',
     '[]'
   )),
   'PT422: batch rejected: batch.stored_entries[0].register_key is not a load_survey quantity of '
-  || 'profile elite_500 version 3',
+  || 'profile elite_500 version 4',
   'a cumulative quantity is refused as a load-survey entry'
 );
 

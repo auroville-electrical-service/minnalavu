@@ -88,7 +88,9 @@ CREATE FUNCTION pg_temp.probe(
 RETURNS void
 LANGUAGE sql AS $$
   INSERT INTO store.probe_reads
-  SELECT '10.0.0.1', 502, unit, now() - ago, profile, 3, identity_check, words, reason, code,
+  SELECT '10.0.0.1', 502, unit, now() - ago, profile,
+         (SELECT max(v.version) FROM store.profile_versions v WHERE v.profile = probe.profile),
+         identity_check, words, reason, code,
          NULL, 'sqlp_a', id
   FROM batch
 $$;

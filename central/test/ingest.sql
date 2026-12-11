@@ -59,7 +59,7 @@ SELECT pg_temp.is(
     ), '; ' ORDER BY r.read_at)
   FROM store.readings r),
   'sqltest_a elite_440 3 10.0.0.21 502 1 2026-11-01 00:00:00+00; '
-  || 'sqltest_a elite_500 3 10.0.0.21 502 3 2026-11-01 00:00:01+00',
+  || 'sqltest_a elite_500 4 10.0.0.21 502 3 2026-11-01 00:00:01+00',
   'readings keep their profile version, where they came from, and the calling collector'
 );
 
@@ -551,7 +551,7 @@ INSERT INTO probed SELECT pg_temp.changed(pg_temp.changed(
       "check": "serial", "words": [21321, 19757, 13364, 13616],
       "reason": null, "exception_code": null, "detail": null},
      {"endpoint": {"host": "10.0.0.21", "port": 502}, "unit_id": 4,
-      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_500", "profile_version": 3,
+      "probed_at": "2026-11-01T00:00:03.25Z", "profile": "elite_500", "profile_version": 4,
       "check": "product_code", "words": null,
       "reason": "exception", "exception_code": 11, "detail": null}]}');
 
@@ -576,7 +576,7 @@ SELECT pg_temp.is(
   || '{17740,18772,17716,13360,11572,13365} NULL NULL sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0; '
   || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_440 3 serial {21321,19757,13364,13616} '
   || 'NULL NULL sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0; '
-  || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_500 3 product_code NULL exception 11 '
+  || '10.0.0.21:502 4 2026-11-01 00:00:03.25+00 elite_500 4 product_code NULL exception 11 '
   || 'sqltest_a a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0',
   'probe reads keep their words or their failure as sent, where and when the probe ran, the '
   || 'calling collector and their batch'
@@ -631,10 +631,10 @@ SELECT pg_temp.is(
     'collector_sqltest_a',
     pg_temp.changed(
       jsonb_set((SELECT batch FROM probed), '{batch_id}', '"a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5"'),
-      '{"path": ["probe_reads", 2, "profile_version"], "value": 4}'
+      '{"path": ["probe_reads", 2, "profile_version"], "value": 5}'
     )
   ),
-  'PT503: batch.probe_reads[2]: profile elite_500 version 4 has no identity loaded in the store',
+  'PT503: batch.probe_reads[2]: profile elite_500 version 5 has no identity loaded in the store',
   'a probe read under a version with no identity loaded is refused with 503'
 );
 
@@ -674,7 +674,7 @@ SELECT pg_temp.is(
     )
   ),
   'PT422: batch rejected: batch.readings[1].register_key is not a register of profile '
-  || 'elite_500 version 3',
+  || 'elite_500 version 4',
   'a reading of a register its profile version does not name is rejected, naming the field'
 );
 

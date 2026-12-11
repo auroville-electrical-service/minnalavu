@@ -58,10 +58,10 @@ defmodule Alavi.Profile.StoredTest do
       assert %{stamp: %{word_order: :high_first}, mask: nil} = p500.stored.max_demand
 
       assert Enum.map(p500.stored.max_demand.registers, &{&1.key, &1.unit, &1.kind}) == [
-               {"active_demand_import", "W", :demand},
-               {"active_demand_export", "W", :demand},
-               {"apparent_demand_import", "VA", :demand},
-               {"apparent_demand_export", "VA", :demand}
+               {"active_demand_import", "kW", :demand},
+               {"active_demand_export", "kW", :demand},
+               {"apparent_demand_import", "kVA", :demand},
+               {"apparent_demand_export", "kVA", :demand}
              ]
     end
 

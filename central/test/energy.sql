@@ -280,7 +280,7 @@ FROM (
   VALUES ('0 minutes'::interval, 340282350000000000000000000000000000000, 'a_old'),
   ('15 minutes', 0.5, 'a_new')
 ) v (at, v, batch);
-SELECT pg_temp.reading('SQLW-500', 'active_energy_import', at, v::numeric, batch, 'elite_500')
+SELECT pg_temp.reading('SQLW-500', 'active_energy_import', at, v::numeric, batch, 'elite_500', 4)
 FROM (
   VALUES ('0 minutes'::interval, '17976931348623157' || repeat('0', 292), 'a_old'),
   ('15 minutes', '0.5', 'a_new')

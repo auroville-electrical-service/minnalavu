@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "profile": "elite_500",
-  "version": 3,
+  "version": 4,
   "models": [
     "Elite 500"
   ],
@@ -689,7 +689,7 @@
           "stamp_address": 329,
           "type": "f32",
           "word_order": "low_first",
-          "unit": "W",
+          "unit": "kW",
           "kind": "demand",
           "source": "elite_500-a",
           "verified_on_device": null
@@ -701,7 +701,7 @@
           "stamp_address": 333,
           "type": "f32",
           "word_order": "low_first",
-          "unit": "W",
+          "unit": "kW",
           "kind": "demand",
           "source": "elite_500-a",
           "verified_on_device": null
@@ -713,7 +713,7 @@
           "stamp_address": 361,
           "type": "f32",
           "word_order": "low_first",
-          "unit": "VA",
+          "unit": "kVA",
           "kind": "demand",
           "source": "elite_500-a",
           "verified_on_device": null
@@ -725,7 +725,7 @@
           "stamp_address": 365,
           "type": "f32",
           "word_order": "low_first",
-          "unit": "VA",
+          "unit": "kVA",
           "kind": "demand",
           "source": "elite_500-a",
           "verified_on_device": null
