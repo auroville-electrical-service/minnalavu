@@ -725,6 +725,16 @@ SELECT pg_temp.is(
 );
 
 SELECT admin.load_profile(jsonb_set(:'p440', '{version}', '4'));
+-- Version 5 gives active import another unit.
+SELECT admin.load_profile(jsonb_set(
+  jsonb_set(:'p440', '{version}', '5'),
+  (
+    SELECT ARRAY['registers', (i - 1)::text, 'unit']
+    FROM jsonb_array_elements(:'p440'::jsonb -> 'registers') WITH ORDINALITY r (e, i)
+    WHERE e ->> 'key' = 'active_energy_import'
+  ),
+  '"Wh"'
+));
 
 SELECT pg_temp.is(
   pg_temp.ingest_as(
@@ -734,17 +744,29 @@ SELECT pg_temp.is(
       '{"path": ["readings", 0, "profile_version"], "value": 4}'
     )
   ) -> 'readings',
-  '{"received": 2, "inserted": 0, "duplicate": 1, "conflicting": 1}',
+  '{"received": 2, "inserted": 0, "duplicate": 2, "conflicting": 0}',
   'once the version is loaded the batch is accepted, and a reading under another version of '
-  || 'the stored one''s profile is conflicting'
+  || 'the stored one''s profile, the same value in the same unit and kind, is a duplicate'
+);
+
+SELECT pg_temp.is(
+  pg_temp.ingest_as(
+    'collector_sqltest_a',
+    pg_temp.changed(
+      pg_temp.renamed(:'basic', '9a9a9a9a-9a9a-49a9-89a9-9a9a9a9a9a9a'),
+      '{"path": ["readings", 0, "profile_version"], "value": 5}'
+    )
+  ) -> 'readings',
+  '{"received": 2, "inserted": 0, "duplicate": 1, "conflicting": 1}',
+  'but under a version that gives it another unit, the same number is conflicting'
 );
 
 SELECT pg_temp.is(
   (
     SELECT format('%s %s', profile, profile_version) FROM store.reading_conflicts
-    WHERE batch_id = 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0'
+    WHERE batch_id = '9a9a9a9a-9a9a-49a9-89a9-9a9a9a9a9a9a'
   ),
-  'elite_440 4',
+  'elite_440 5',
   'the conflicting reading keeps its profile version'
 );
 

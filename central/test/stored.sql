@@ -3,6 +3,7 @@
 
 \ir lib/assert.sql
 \set basic `cat ../contract/fixtures/batch.v1.basic.json`
+\set p440 `cat ../contract/profiles/elite_440.json`
 
 BEGIN;
 
@@ -560,6 +561,54 @@ SELECT pg_temp.is(
   ),
   NULL,
   'stored entries and meter-clock reads carry no raw words, unit, kind, reason or offset'
+);
+
+-- The same entries and clock read sent again under other versions of their
+-- profile: 98 says the same of every quantity, 99 gives the history's active
+-- import another unit.
+SELECT admin.load_profile(jsonb_set(:'p440', '{version}', '98'));
+SELECT admin.load_profile(jsonb_set(
+  jsonb_set(:'p440', '{version}', '99'), '{stored,history,registers,0,unit}', '"Wh"'
+));
+
+SELECT pg_temp.is(
+  (SELECT answer -> 'stored_entries' || jsonb_build_object('clocks', answer -> 'meter_clock_reads')
+  FROM (SELECT pg_temp.ingest_as('collector_sqltest_st', pg_temp.copies(
+    :'basic',
+    'a7a7a7a7-a7a7-4a7a-8a7a-a7a7a7a7a7a7',
+    (SELECT jsonb_agg(CASE
+      WHEN e ->> 'profile' = 'elite_440' THEN jsonb_set(e, '{profile_version}', '98')
+      ELSE e
+    END)
+    FROM jsonb_array_elements(:'basic'::jsonb -> 'stored_entries') e),
+    (SELECT jsonb_agg(jsonb_set(c, '{profile_version}', '98'))
+    FROM jsonb_array_elements(:'basic'::jsonb -> 'meter_clock_reads') c)
+  )) AS answer) a),
+  '{"received": 3, "inserted": 0, "duplicate": 3, "conflicting": 0,
+    "clocks": {"received": 1, "inserted": 0, "duplicate": 1, "conflicting": 0}}'::jsonb,
+  'an entry or clock read sent again under another version of its profile, saying the same in '
+  || 'the same unit and kind, is a duplicate'
+);
+
+SELECT pg_temp.is(
+  pg_temp.ingest_as('collector_sqltest_st', pg_temp.copies(
+    :'basic',
+    'a8a8a8a8-a8a8-4a8a-8a8a-a8a8a8a8a8a8',
+    jsonb_build_array(jsonb_set(:'basic'::jsonb -> 'stored_entries' -> 0, '{profile_version}', '99')),
+    '[]'
+  )) -> 'stored_entries',
+  '{"received": 1, "inserted": 0, "duplicate": 0, "conflicting": 1}',
+  'but the same number under a version that gives it another unit is conflicting'
+);
+
+SELECT pg_temp.is(
+  (
+    SELECT format('%s %s', profile_version, value) FROM store.stored_entries
+    WHERE store = 'history' AND meter_serial = 'SIM-445-0001'
+      AND meter_time = '2026-11-01 00:00:00'
+  ),
+  '3 1234.5',
+  'and the entry stands under the version it was first decoded under'
 );
 
 SELECT pg_temp.ok(pg_temp.sqlstate_as('postgres', q) = 'P0001', 'the owner is refused: ' || q)
