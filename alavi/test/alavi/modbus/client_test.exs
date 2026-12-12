@@ -412,7 +412,7 @@ defmodule Alavi.Modbus.ClientTest do
 
   describe "write_clock/3" do
     setup do
-      {:ok, write} = ClockWrite.set("elite_500", ~N[2026-12-06 12:00:00])
+      {:ok, write} = ClockWrite.set("elite_500", ~N[2026-12-06 12:00:00], 0)
       %{write: write, echo: <<16, 1871::16, 2::16>>}
     end
 

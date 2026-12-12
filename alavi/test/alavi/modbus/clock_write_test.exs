@@ -8,22 +8,23 @@ defmodule Alavi.Modbus.ClockWriteTest do
 
   @contract Path.expand("../../../../contract", __DIR__)
 
-  # The whole allowlist, written out: a change to any address, word order or
-  # epoch must change this table too.
+  # The whole allowlist, written out: a change to any address, word order,
+  # epoch or frame must change this table too.
   @allowlist [
-    {"elite_440", :adjust, 173, :low_first, ~N[1988-01-01 00:00:00], "elite_440-a"},
-    {"elite_440", :set, 73, :low_first, ~N[1988-01-01 00:00:00], "elite_440-a"},
-    {"elite_500", :adjust, 173, :high_first, ~N[2000-01-01 00:00:00], "elite_500-a"},
-    {"elite_500", :set, 1871, :high_first, ~N[2000-01-01 00:00:00], "elite_500-a"}
+    {"elite_440", :adjust, 173, :low_first, ~N[1988-01-01 00:00:00], :local, "elite_440-a"},
+    {"elite_440", :set, 73, :low_first, ~N[1988-01-01 00:00:00], :local, "elite_440-a"},
+    {"elite_500", :adjust, 173, :high_first, ~N[2000-01-01 00:00:00], :utc, "elite_500-a"},
+    {"elite_500", :set, 1871, :high_first, ~N[2000-01-01 00:00:00], :utc, "elite_500-a"}
   ]
 
   @noon ~N[2026-12-06 12:00:00]
+  @ist 19_800
 
   describe "allowlist/0" do
     test "is exactly the pinned table" do
       entries =
         for e <- ClockWrite.allowlist(),
-            do: {e.model, e.kind, e.address, e.word_order, e.epoch, e.source}
+            do: {e.model, e.kind, e.address, e.word_order, e.epoch, e.frame, e.source}
 
       assert entries == @allowlist
     end
@@ -38,81 +39,99 @@ defmodule Alavi.Modbus.ClockWriteTest do
     end
   end
 
-  describe "adjust/3" do
+  describe "adjust/4" do
     test "each model writes its clock register's two words with code 16, in its own word order" do
       # 2026-12-06 12:00:00 is 1,228,564,800 s after 1988 (0x493A_6940) and
       # 849,873,600 s after 2000 (0x32A8_0AC0).
-      assert {:ok, w440} = ClockWrite.adjust("elite_440", ~N[2026-12-06 12:01:00], @noon)
+      assert {:ok, w440} = ClockWrite.adjust("elite_440", ~N[2026-12-06 12:01:00], @noon, 0)
       assert ClockWrite.bytes(w440) == <<16, 173::16, 2::16, 4, 0x6940::16, 0x493A::16>>
 
-      assert {:ok, w500} = ClockWrite.adjust("elite_500", ~N[2026-12-06 11:59:00], @noon)
+      assert {:ok, w500} = ClockWrite.adjust("elite_500", ~N[2026-12-06 11:59:00], @noon, 0)
       assert ClockWrite.bytes(w500) == <<16, 173::16, 2::16, 4, 0x32A8::16, 0x0AC0::16>>
       assert ClockWrite.kind(w500) == :adjust
     end
 
+    test "the 440 is sent its local time; the 500, UTC, the meter's offset taken off" do
+      # 12:00 IST is 06:30 UTC: 849,850,200 s after 2000 (0x32A7_BD68).
+      assert {:ok, w440} = ClockWrite.adjust("elite_440", @noon, @noon, @ist)
+      assert ClockWrite.bytes(w440) == <<16, 173::16, 2::16, 4, 0x6940::16, 0x493A::16>>
+
+      assert {:ok, w500} = ClockWrite.adjust("elite_500", @noon, @noon, @ist)
+      assert ClockWrite.bytes(w500) == <<16, 173::16, 2::16, 4, 0x32A7::16, 0xBD68::16>>
+      assert ClockWrite.time(w500) == @noon
+    end
+
     test "steps at most 120 s either way from the meter's time" do
       for model <- ["elite_440", "elite_500"], step <- [-120, 120] do
-        assert {:ok, _} = ClockWrite.adjust(model, NaiveDateTime.add(@noon, -step), @noon)
+        assert {:ok, _} = ClockWrite.adjust(model, NaiveDateTime.add(@noon, -step), @noon, @ist)
       end
 
       for model <- ["elite_440", "elite_500"], step_ms <- [-120_001, 120_001] do
         meter_time = NaiveDateTime.add(@noon, -step_ms, :millisecond)
-        assert {:error, :step_too_large} = ClockWrite.adjust(model, meter_time, @noon)
+        assert {:error, :step_too_large} = ClockWrite.adjust(model, meter_time, @noon, @ist)
       end
     end
 
     test "carries the time to the second, dropping any fraction" do
       to = ~N[2026-12-06 12:00:00.750]
-      assert {:ok, w} = ClockWrite.adjust("elite_440", @noon, to)
+      assert {:ok, w} = ClockWrite.adjust("elite_500", @noon, to, @ist)
       assert ClockWrite.time(w) == @noon
     end
 
     test "no other model, and no time before the epoch or past the u32" do
-      assert {:error, :not_allowed} = ClockWrite.adjust("elite_443", @noon, @noon)
+      assert {:error, :not_allowed} = ClockWrite.adjust("elite_443", @noon, @noon, 0)
       t = ~N[1987-12-31 23:59:59]
-      assert {:error, :out_of_range} = ClockWrite.adjust("elite_440", t, t)
+      assert {:error, :out_of_range} = ClockWrite.adjust("elite_440", t, t, 0)
       t = ~N[2136-02-07 06:28:16]
-      assert {:error, :out_of_range} = ClockWrite.adjust("elite_500", t, t)
+      assert {:error, :out_of_range} = ClockWrite.adjust("elite_500", t, t, 0)
+      # In range as UTC, the offset taken off, though not as local time.
+      t = ~N[2000-01-01 05:29:59]
+      assert {:error, :out_of_range} = ClockWrite.adjust("elite_500", t, t, @ist)
     end
   end
 
-  describe "set/2" do
+  describe "set/3" do
     test "writes each model's MtrTimeSet, any distance from the meter's time" do
-      assert {:ok, w440} = ClockWrite.set("elite_440", @noon)
+      assert {:ok, w440} = ClockWrite.set("elite_440", @noon, 0)
       assert ClockWrite.bytes(w440) == <<16, 73::16, 2::16, 4, 0x6940::16, 0x493A::16>>
       assert ClockWrite.kind(w440) == :set
 
-      assert {:ok, w500} = ClockWrite.set("elite_500", @noon)
+      assert {:ok, w500} = ClockWrite.set("elite_500", @noon, 0)
       assert ClockWrite.bytes(w500) == <<16, 1871::16, 2::16, 4, 0x32A8::16, 0x0AC0::16>>
+
+      assert {:ok, w500} = ClockWrite.set("elite_500", @noon, @ist)
+      assert ClockWrite.bytes(w500) == <<16, 1871::16, 2::16, 4, 0x32A7::16, 0xBD68::16>>
     end
 
     test "no other model" do
-      assert {:error, :not_allowed} = ClockWrite.set("elite_443", @noon)
+      assert {:error, :not_allowed} = ClockWrite.set("elite_443", @noon, 0)
     end
   end
 
-  property "every write is code 16 of two registers at an allowlisted address, and its words read back as its time" do
+  property "every write is code 16 of two registers at an allowlisted address, its words its time in the model's frame" do
     check all e <- member_of(ClockWrite.allowlist()),
               seconds <- integer(0..0xFFFF_FFFF),
+              zone <- integer((-12 * 3600)..(14 * 3600)),
               max_runs: 1_000 do
-      to = NaiveDateTime.add(e.epoch, seconds)
+      sent = NaiveDateTime.add(e.epoch, seconds)
+      to = if e.frame == :utc, do: NaiveDateTime.add(sent, zone), else: sent
 
       {:ok, w} =
         case e.kind do
-          :adjust -> ClockWrite.adjust(e.model, to, to)
-          :set -> ClockWrite.set(e.model, to)
+          :adjust -> ClockWrite.adjust(e.model, to, to, zone)
+          :set -> ClockWrite.set(e.model, to, zone)
         end
 
       assert <<16, address::16, 2::16, 4, first::16, second::16>> = ClockWrite.bytes(w)
       assert address == e.address
-      assert {:ok, ^to} = Decode.stamp(e, [first, second])
+      assert {:ok, ^sent} = Decode.stamp(e, [first, second])
       assert ClockWrite.time(w) == to
     end
   end
 
   describe "parse_reply/2" do
     setup do
-      {:ok, w} = ClockWrite.set("elite_500", @noon)
+      {:ok, w} = ClockWrite.set("elite_500", @noon, @ist)
       %{w: w}
     end
 

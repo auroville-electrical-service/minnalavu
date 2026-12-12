@@ -3,12 +3,21 @@ defmodule Alavi.Modbus.ClockWrite do
   The only code that can build a write to a meter's clock, the second of the
   two writes this system makes (the other is `Alavi.Modbus.Selector`). One
   function code 16 write of the two registers of a u32, seconds since the
-  model's epoch, in the frame the meter's clock reads in:
+  model's epoch, in the frame the model takes a written time in, which is
+  not always the frame its clock reads in:
 
-  - `adjust/3` writes the clock register the collector reads (`MtrRT`),
-    by at most 120 s from the meter's time read just before; the meter
-    refuses a larger step there.
-  - `set/2` writes `MtrTimeSet`, a forced set of any size.
+  - the 440 reads and takes its local time;
+  - the 500 reads its local time but takes a written time as UTC, and adds
+    its own UTC offset: a local time written to one read back that offset
+    ahead (`.92` unit 10, 2026-12-11). Its writes carry `to` less the
+    meter's offset.
+
+
+  - `adjust/4` writes the clock register the collector reads (`MtrRT`),
+    by at most 120 s from the meter's time read just before. The bound is
+    ours (ADR 0107): ConfigView says the meter refuses more, but a 500 took
+    a 5.5 h step there.
+  - `set/3` writes `MtrTimeSet`, a forced set of any size.
 
   Only the addresses in `allowlist/0`. Each entry's address, word order and
   epoch for `:adjust` are the profile's `meter_clock`, which a test holds
@@ -30,12 +39,15 @@ defmodule Alavi.Modbus.ClockWrite do
   @type model :: String.t()
   @type kind :: :adjust | :set
   @type word_order :: :low_first | :high_first
+  @typedoc "The frame a model takes a written time in."
+  @type frame :: :local | :utc
   @type entry :: %{
           model: model(),
           kind: kind(),
           address: 0..0xFFFF,
           word_order: word_order(),
           epoch: NaiveDateTime.t(),
+          frame: frame(),
           source: String.t()
         }
   @type error :: :not_allowed | :out_of_range | :step_too_large
@@ -52,6 +64,7 @@ defmodule Alavi.Modbus.ClockWrite do
       address: 173,
       word_order: :low_first,
       epoch: ~N[1988-01-01 00:00:00],
+      frame: :local,
       source: "elite_440-a"
     },
     %{
@@ -60,6 +73,7 @@ defmodule Alavi.Modbus.ClockWrite do
       address: 73,
       word_order: :low_first,
       epoch: ~N[1988-01-01 00:00:00],
+      frame: :local,
       source: "elite_440-a"
     },
     %{
@@ -68,6 +82,7 @@ defmodule Alavi.Modbus.ClockWrite do
       address: 173,
       word_order: :high_first,
       epoch: ~N[2000-01-01 00:00:00],
+      frame: :utc,
       source: "elite_500-a"
     },
     %{
@@ -76,6 +91,7 @@ defmodule Alavi.Modbus.ClockWrite do
       address: 1871,
       word_order: :high_first,
       epoch: ~N[2000-01-01 00:00:00],
+      frame: :utc,
       source: "elite_500-a"
     }
   ]
@@ -88,23 +104,28 @@ defmodule Alavi.Modbus.ClockWrite do
   @spec max_step_s() :: pos_integer()
   def max_step_s, do: @max_step_s
 
-  # contract: test/alavi/modbus/clock_write_test.exs "adjust/3"
+  # contract: test/alavi/modbus/clock_write_test.exs "adjust/4"
   @doc """
   A write of `to` to the clock a meter of `model` read as `meter_time`, both
-  in the meter's own frame. Fractions of a second in `to` are dropped.
+  in the meter's own frame, local time `zone_offset_s` ahead of UTC.
+  Fractions of a second in `to` are dropped.
   """
-  @spec adjust(model(), NaiveDateTime.t(), NaiveDateTime.t()) :: {:ok, t()} | {:error, error()}
-  def adjust(model, meter_time, to) do
+  @spec adjust(model(), NaiveDateTime.t(), NaiveDateTime.t(), integer()) ::
+          {:ok, t()} | {:error, error()}
+  def adjust(model, meter_time, to, zone_offset_s) do
     with {:ok, entry} <- entry(model, :adjust),
          :ok <- within_step(meter_time, to),
-         do: build(entry, to)
+         do: build(entry, to, zone_offset_s)
   end
 
-  # contract: test/alavi/modbus/clock_write_test.exs "set/2"
-  @doc "A forced set of a `model` meter's clock to `to`, in the meter's own frame."
-  @spec set(model(), NaiveDateTime.t()) :: {:ok, t()} | {:error, error()}
-  def set(model, to) do
-    with {:ok, entry} <- entry(model, :set), do: build(entry, to)
+  # contract: test/alavi/modbus/clock_write_test.exs "set/3"
+  @doc """
+  A forced set of a `model` meter's clock to `to`, in the meter's own frame,
+  local time `zone_offset_s` ahead of UTC.
+  """
+  @spec set(model(), NaiveDateTime.t(), integer()) :: {:ok, t()} | {:error, error()}
+  def set(model, to, zone_offset_s) do
+    with {:ok, entry} <- entry(model, :set), do: build(entry, to, zone_offset_s)
   end
 
   defp entry(model, kind) do
@@ -120,8 +141,9 @@ defmodule Alavi.Modbus.ClockWrite do
       else: {:error, :step_too_large}
   end
 
-  defp build(entry, to) do
-    seconds = NaiveDateTime.diff(to, entry.epoch, :second)
+  defp build(entry, to, zone_offset_s) do
+    to = NaiveDateTime.truncate(to, :second)
+    seconds = NaiveDateTime.diff(written(entry.frame, to, zone_offset_s), entry.epoch, :second)
 
     if seconds in 0..0xFFFF_FFFF do
       high = div(seconds, 0x10000)
@@ -132,12 +154,15 @@ defmodule Alavi.Modbus.ClockWrite do
          kind: entry.kind,
          address: entry.address,
          words: if(entry.word_order == :low_first, do: [low, high], else: [high, low]),
-         time: NaiveDateTime.add(entry.epoch, seconds)
+         time: to
        }}
     else
       {:error, :out_of_range}
     end
   end
+
+  defp written(:local, to, _zone_offset_s), do: to
+  defp written(:utc, to, zone_offset_s), do: NaiveDateTime.add(to, -zone_offset_s)
 
   @spec kind(t()) :: kind()
   def kind(%__MODULE__{kind: kind}), do: kind

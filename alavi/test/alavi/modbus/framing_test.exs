@@ -33,7 +33,7 @@ defmodule Alavi.Modbus.FramingTest do
 
   describe "encode_clock/4" do
     test "frames a clock write as it frames a read" do
-      {:ok, w} = ClockWrite.set("elite_440", ~N[2026-12-06 12:00:00])
+      {:ok, w} = ClockWrite.set("elite_440", ~N[2026-12-06 12:00:00], 0)
       pdu = <<16, 73::16, 2::16, 4, 0x6940::16, 0x493A::16>>
 
       assert Framing.encode_clock(:tcp, 7, 1, w) == <<7::16, 0::16, 11::16, 1, pdu::binary>>

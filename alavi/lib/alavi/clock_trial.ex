@@ -48,7 +48,8 @@ defmodule Alavi.ClockTrial do
   @typedoc """
   The write's time is `base` plus `plus_s`, in the meter's frame: `:ntp` is
   NTP time shifted by `zone_offset_s`, the meter's offset from UTC; `:meter`
-  is the meter's own time.
+  is the meter's own time. A model that takes a written time as UTC is sent
+  it less `zone_offset_s` (`Alavi.Modbus.ClockWrite`).
   """
   @type t :: %__MODULE__{
           host: String.t(),
@@ -324,8 +325,8 @@ defmodule Alavi.ClockTrial do
       )
 
     case t.kind do
-      :adjust -> ClockWrite.adjust(t.profile.name, meter_now, to)
-      :set -> ClockWrite.set(t.profile.name, to)
+      :adjust -> ClockWrite.adjust(t.profile.name, meter_now, to, t.zone_offset_s)
+      :set -> ClockWrite.set(t.profile.name, to, t.zone_offset_s)
     end
   end
 

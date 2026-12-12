@@ -34,13 +34,16 @@ defmodule Simulator.Meter do
   `clock` is the meter's own clock: the host's (UTC, read as the meter's
   local time) plus `offset_s`, gaining `drift_ppm` millionths from the host
   time the meter was anchored at, which `Simulator` does when it starts.
+  `zone_s` is the UTC offset the meter is set to (`zone/2`).
 
   A clock write is function code 16 of the two registers of the profile's
-  `meter_clock` encoding, on either model. At the clock register itself it
-  is an adjust, refused with exception 03 beyond 120 s from the meter's time
-  (a limit ConfigView states; the exception code is assumed). At
-  `MtrTimeSet` it is a forced set of any size; that register reads back the
-  meter's time. Either moves the clock, and the stores follow it: what a real
+  `meter_clock` encoding, on either model. The 440 takes the written time as
+  its local time; the 500 takes it as UTC and adds `zone_s`, as a real 500
+  did (2026-12-11). At the clock register itself it is an adjust: on the
+  440 refused with exception 03 beyond 120 s from the meter's time (a limit
+  ConfigView states; the exception code is assumed); on the 500 any step,
+  as a real 500 took 5.5 h. At `MtrTimeSet` it is a forced set of any size;
+  that register reads back the meter's time. Either moves the clock, and the stores follow it: what a real
   meter does to the entries it already holds is not modelled.
   """
 
@@ -59,7 +62,7 @@ defmodule Simulator.Meter do
     firmware: %{},
     selectors: %{},
     settling: %{},
-    clock: %{offset_s: 0, drift_ppm: 0, anchor_ms: 0}
+    clock: %{offset_s: 0, drift_ppm: 0, anchor_ms: 0, zone_s: 0}
   ]
 
   @type check :: :product_code | :serial | :energy_unit
@@ -73,7 +76,12 @@ defmodule Simulator.Meter do
           selectors: %{optional(0..0xFFFF) => 0..0xFFFF},
           settling: %{optional(0..0xFFFF) => {shown :: 0..0xFFFF, until_ms :: integer()}},
           stores: Stores.t() | nil,
-          clock: %{offset_s: integer(), drift_ppm: integer(), anchor_ms: integer()}
+          clock: %{
+            offset_s: integer(),
+            drift_ppm: integer(),
+            anchor_ms: integer(),
+            zone_s: integer()
+          }
         }
 
   @type write_code :: 6 | 16
@@ -114,7 +122,9 @@ defmodule Simulator.Meter do
 
   # `MtrTimeSet` PDU addresses, source IDs elite_440-a and elite_500-a.
   @clock_sets %{"elite_440" => 73, "elite_500" => 1871}
-  @max_adjust_s 120
+  # Whether a model takes a written time as local or as UTC, and the largest
+  # adjust it takes at its clock register (nil: any).
+  @written %{"elite_440" => {:local, 120}, "elite_500" => {:utc, nil}}
 
   # Identity blocks one request reads whole, by PDU address, seen on one meter
   # each (2026-11-14).
@@ -148,6 +158,11 @@ defmodule Simulator.Meter do
   def clock(%__MODULE__{clock: clock} = meter, offset_s, drift_ppm)
       when is_integer(offset_s) and is_integer(drift_ppm),
       do: %{meter | clock: %{clock | offset_s: offset_s, drift_ppm: drift_ppm}}
+
+  @doc "Set the UTC offset the meter is set to, in seconds."
+  @spec zone(t(), integer()) :: t()
+  def zone(%__MODULE__{clock: clock} = meter, zone_s) when is_integer(zone_s),
+    do: %{meter | clock: %{clock | zone_s: zone_s}}
 
   @doc "Anchor the meter at host time `host_ms`: its drift and its stores count from there."
   @spec anchor(t(), integer()) :: t()
@@ -228,15 +243,23 @@ defmodule Simulator.Meter do
   def write_clock(%__MODULE__{profile: profile} = meter, address, [_, _] = words, host_ms) do
     %{address: clock, word_order: order, epoch: epoch} = profile.meter_clock
     [high, low] = if order == :low_first, do: Enum.reverse(words), else: words
-
-    step =
-      NaiveDateTime.diff(NaiveDateTime.add(epoch, high * 0x10000 + low), time(meter, host_ms))
+    {frame, max_adjust_s} = Map.fetch!(@written, profile.name)
+    written = NaiveDateTime.add(epoch, high * 0x10000 + low)
+    local = if frame == :utc, do: NaiveDateTime.add(written, meter.clock.zone_s), else: written
+    step = NaiveDateTime.diff(local, time(meter, host_ms))
 
     cond do
-      address == clock and abs(step) <= @max_adjust_s -> {:ok, stepped(meter, step)}
-      address == clock -> {:exception, 3}
-      address == Map.get(@clock_sets, profile.name) -> {:ok, stepped(meter, step)}
-      true -> {:exception, 2}
+      address == clock and (max_adjust_s == nil or abs(step) <= max_adjust_s) ->
+        {:ok, stepped(meter, step)}
+
+      address == clock ->
+        {:exception, 3}
+
+      address == Map.get(@clock_sets, profile.name) ->
+        {:ok, stepped(meter, step)}
+
+      true ->
+        {:exception, 2}
     end
   end
 

@@ -15,11 +15,12 @@ defmodule Alavi.ClockTrialTest do
   defp now_ntp,
     do: fn request -> {:reply, FakeNtp.reply(request, at: System.os_time(:nanosecond))} end
 
-  defp start!(model, unit_id) do
+  defp start!(model, unit_id, set \\ & &1) do
     meter =
       unit_id
       |> Meter.new(Simulator.Profile.load!(model))
       |> Meter.stores(@stores)
+      |> set.()
 
     start_chain!(:tcp, [meter])
   end
@@ -87,6 +88,23 @@ defmodule Alavi.ClockTrialTest do
     assert r["written"]["reply"] == "ok"
     assert step_s(r) in -3601..-3598
     assert abs(r["offset_ms"]) < 1_000
+  end
+
+  test "an adjust on a 500 set to IST lands where asked, sent as UTC", ctx do
+    {_sim, port} = start!("elite_500", 3, &(&1 |> Meter.clock(19_800, 0) |> Meter.zone(19_800)))
+
+    t =
+      trial(ctx, port, FakeNtp.start!(now_ntp()), "elite_500", 3,
+        base: :ntp,
+        plus_s: 60,
+        zone_offset_s: 19_800
+      )
+
+    assert :ok = ClockTrial.run(t)
+    r = record(ctx)
+    assert r["written"]["reply"] == "ok"
+    assert step_s(r) in 59..62
+    assert time(r["after"]) |> NaiveDateTime.diff(time(r["written"]["time"])) |> abs() <= 2
   end
 
   test "with no NTP answer nothing is copied or written", ctx do

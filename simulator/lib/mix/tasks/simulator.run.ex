@@ -16,7 +16,9 @@ defmodule Mix.Tasks.Simulator.Run do
   - `--clock-offset S`: seconds its clock runs ahead of the host's (default
     0; negative behind);
   - `--clock-drift PPM`: millionths it gains on the host's from the start
-    (default 0; negative loses).
+    (default 0; negative loses);
+  - `--clock-zone S`: the UTC offset it is set to, in seconds, which a 500
+    adds to a written time (default 0).
   """
 
   use Mix.Task
@@ -31,7 +33,8 @@ defmodule Mix.Tasks.Simulator.Run do
     snapshots: :integer,
     days: :integer,
     clock_offset: :integer,
-    clock_drift: :integer
+    clock_drift: :integer,
+    clock_zone: :integer
   ]
 
   @impl Mix.Task
@@ -73,6 +76,7 @@ defmodule Mix.Tasks.Simulator.Run do
     meter
     |> Meter.stores(counts)
     |> Meter.clock(Keyword.get(opts, :clock_offset, 0), Keyword.get(opts, :clock_drift, 0))
+    |> Meter.zone(Keyword.get(opts, :clock_zone, 0))
   end
 
   defp framing("tcp"), do: :tcp

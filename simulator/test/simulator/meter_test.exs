@@ -205,11 +205,23 @@ defmodule Simulator.MeterTest do
       assert {:ok, [0x4C20, 0x491D]} = Meter.read(adjusted, :holding, 173, 2, @at)
     end
 
-    test "an adjust beyond 120 s is exception 03, and the clock does not move" do
+    test "on a 440 an adjust beyond 120 s is exception 03, and the clock does not move" do
       meter =
-        Meter.new(3, Profile.load!("elite_500")) |> Meter.anchor(@at) |> Meter.clock(-121, 0)
+        Meter.new(1, Profile.load!("elite_440")) |> Meter.anchor(@at) |> Meter.clock(-121, 0)
 
-      assert {:exception, 3} = Meter.write_clock(meter, 173, [0x328A, 0xEDA0], @at)
+      assert {:exception, 3} = Meter.write_clock(meter, 173, [0x4C20, 0x491D], @at)
+    end
+
+    test "a 500 takes an adjust of any size, as UTC: it reads back its own offset ahead" do
+      meter =
+        Meter.new(3, Profile.load!("elite_500"))
+        |> Meter.anchor(@at)
+        |> Meter.clock(-86_400, 0)
+        |> Meter.zone(19_800)
+
+      # 10:00:00 written reads back 15:30:00.
+      assert {:ok, adjusted} = Meter.write_clock(meter, 173, [0x328A, 0xEDA0], @at)
+      assert Meter.time(adjusted, @at) == ~N[2026-11-14 15:30:00]
     end
 
     test "a set at MtrTimeSet moves the clock any distance, and that register reads its time" do
