@@ -73,6 +73,24 @@ boundary, then stops the service. Dry run first:
 Settings are read at start, so a settings change takes effect only after
 this. Upgrades go through `upgrade.ps1` beside it, which does the same stop.
 
+## Upgrading across a buffer format change
+
+A release reads only its own buffer format (`@version` in
+`alavi/lib/alavi/buffer/codec.ex`) and sets older segments aside unread. When
+the new release changes it, the buffer must be empty before the install, and
+`stop.ps1` does not ensure that: it stops the service once the pollers have
+retired, sent or not. So, after the build and the dry run:
+
+1. Write the UTC time to `<root>\buffer\control\quiesce`, as `stop.ps1` does,
+   and wait (up to 150 s) for `quiesced` beside it.
+2. Reread `status.json` until the backlog is 0 batches and the last uplink
+   result is `stored`. If it does not get there, stop: do not install.
+3. Run `upgrade.ps1 -Apply`. It asks for a quiesce again and waits its full
+   180 s, since a collector answers only once per start.
+4. Check `discarded_files` is 0 in the new `status.json`.
+
+Going back needs the same drain. The store is upgraded before the collector.
+
 ## A store the host cannot reach
 
 A store on the Mac is reached through a reverse tunnel to the dev TLS front:
