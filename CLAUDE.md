@@ -56,8 +56,8 @@ bin/dev . shfmt -d -i 2 -ci bin central/bin contract/bin
 ```
 
 Checks must be clean before every commit: `mix check` (which leaves out the
-end-to-end test), `bun run check`, `bin/test`, `bin/check-sql`, `bin/check` in `contract/`, and for a change to a script, `bin/test-alert`,
-ShellCheck and shfmt; the end-to-end test too for a change to the uplink, the
+end-to-end test), `bun run check`, `bin/test`, `bin/check-sql`, `bin/check` in `contract/`; for a change to `central/` or a profile, `bin/test-alert`;
+for a change to a script, ShellCheck and shfmt; the end-to-end test too for a change to the uplink, the
 contract or `central/`.
 
 ## Hard rules

@@ -14,6 +14,21 @@ The host's SSH shell eats `$` and nested quotes. Send PowerShell through
 Copy files with `scp '<pc>:C:/alavi/log/alavi.log' data/…` (forward slashes).
 What comes off the host goes into the gitignored `data/`.
 
+## Running a long job
+
+A job that must outlive the SSH session runs as a scheduled task with
+`-LogonType S4U`: no window, and it goes on after SSH ends. With
+`Interactive` it opens a `cmd` window on the host's desktop, and closing that
+kills the job.
+
+    $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c cd /d <src>\alavi && mix.bat <task> > <out> 2>&1'
+    $p = New-ScheduledTaskPrincipal -UserId '<user>' -LogonType S4U
+    $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 3)
+    Register-ScheduledTask -TaskName '<name>' -Action $a -Principal $p -Settings $s
+    Start-ScheduledTask -TaskName '<name>'
+
+Remove the task once it has finished.
+
 ## What lives where
 
 Under `<root>`:
