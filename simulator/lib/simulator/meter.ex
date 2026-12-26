@@ -39,12 +39,16 @@ defmodule Simulator.Meter do
   A clock write is function code 16 of the two registers of the profile's
   `meter_clock` encoding, on either model. The 440 takes the written time as
   its local time; the 500 takes it as UTC and adds `zone_s`, as a real 500
-  did (2026-12-11). At the clock register itself it is an adjust: on the
-  440 refused with exception 03 beyond 120 s from the meter's time (a limit
-  ConfigView states; the exception code is assumed); on the 500 any step,
-  as a real 500 took 5.5 h. At `MtrTimeSet` it is a forced set of any size;
-  that register reads back the meter's time. Either moves the clock, and the stores follow it: what a real
-  meter does to the entries it already holds is not modelled.
+  did (2026-12-11). At the clock register itself it is an adjust, refused
+  with exception 03 when the written time, before any offset is added, is
+  beyond 120 s from the meter's local time. So a 500 whose `zone_s` is not
+  0 refuses every adjust sent as UTC, and one sent as local time leaves it
+  `zone_s` ahead. On the 440 the limit is ConfigView's and the exception
+  code assumed; on the 500 the rule is inferred from two meters' answers
+  (2026-12-11 to 12-14). At `MtrTimeSet` it is a forced set of any size;
+  that register reads back the meter's time. Either moves the clock, and
+  the stores follow it: what a real meter does to the entries it already
+  holds is not modelled.
   """
 
   import Bitwise, only: [&&&: 2]
@@ -122,9 +126,9 @@ defmodule Simulator.Meter do
 
   # `MtrTimeSet` PDU addresses, source IDs elite_440-a and elite_500-a.
   @clock_sets %{"elite_440" => 73, "elite_500" => 1871}
-  # Whether a model takes a written time as local or as UTC, and the largest
-  # adjust it takes at its clock register (nil: any).
-  @written %{"elite_440" => {:local, 120}, "elite_500" => {:utc, nil}}
+  # Whether a model takes a written time as local or as UTC.
+  @frames %{"elite_440" => :local, "elite_500" => :utc}
+  @max_adjust_s 120
 
   # Identity blocks one request reads whole, by PDU address, seen on one meter
   # each (2026-11-14).
@@ -243,13 +247,12 @@ defmodule Simulator.Meter do
   def write_clock(%__MODULE__{profile: profile} = meter, address, [_, _] = words, host_ms) do
     %{address: clock, word_order: order, epoch: epoch} = profile.meter_clock
     [high, low] = if order == :low_first, do: Enum.reverse(words), else: words
-    {frame, max_adjust_s} = Map.fetch!(@written, profile.name)
     written = NaiveDateTime.add(epoch, high * 0x10000 + low)
-    local = if frame == :utc, do: NaiveDateTime.add(written, meter.clock.zone_s), else: written
-    step = NaiveDateTime.diff(local, time(meter, host_ms))
+    now = time(meter, host_ms)
+    step = NaiveDateTime.diff(applied(meter, written), now)
 
     cond do
-      address == clock and (max_adjust_s == nil or abs(step) <= max_adjust_s) ->
+      address == clock and abs(NaiveDateTime.diff(written, now)) <= @max_adjust_s ->
         {:ok, stepped(meter, step)}
 
       address == clock ->
@@ -260,6 +263,14 @@ defmodule Simulator.Meter do
 
       true ->
         {:exception, 2}
+    end
+  end
+
+  # The local time a meter's clock shows once it takes `written`.
+  defp applied(%__MODULE__{profile: %Profile{name: name}, clock: clock}, written) do
+    case Map.fetch!(@frames, name) do
+      :local -> written
+      :utc -> NaiveDateTime.add(written, clock.zone_s)
     end
   end
 

@@ -90,7 +90,7 @@ defmodule Alavi.ClockTrialTest do
     assert abs(r["offset_ms"]) < 1_000
   end
 
-  test "an adjust on a 500 set to IST lands where asked, sent as UTC", ctx do
+  test "an adjust on a 500 set to IST, sent as UTC, is refused and ends the trial", ctx do
     {_sim, port} = start!("elite_500", 3, &(&1 |> Meter.clock(19_800, 0) |> Meter.zone(19_800)))
 
     t =
@@ -100,11 +100,10 @@ defmodule Alavi.ClockTrialTest do
         zone_offset_s: 19_800
       )
 
-    assert :ok = ClockTrial.run(t)
+    assert {:error, "the write failed: {:exception, 3}"} = ClockTrial.run(t)
     r = record(ctx)
-    assert r["written"]["reply"] == "ok"
-    assert step_s(r) in 59..62
-    assert time(r["after"]) |> NaiveDateTime.diff(time(r["written"]["time"])) |> abs() <= 2
+    assert r["written"]["reply"] == "{:exception, 3}"
+    refute Map.has_key?(r, "copy_after")
   end
 
   # A 500 on IST whose clock is `into_s` seconds past a quarter hour now.
