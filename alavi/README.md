@@ -218,7 +218,8 @@ check and the offset it implies, for display only.
 `mix alavi.clock_write` (`Alavi.ClockTrial`) writes one meter's clock once,
 by hand, to see what a write does to it; the collector itself sends none.
 It copies the meter in full, checks the time against NTP, reads the meter
-clock, writes it (an adjust of at most 120 s, or a forced set), reads it
+clock, writes it (an adjust of at most 120 s; on a 500, a small set of at
+most 120 s, clear of the quarter hours; or a forced set of any size), reads it
 again, and copies the meter in full again. Nothing is written unless the
 first copy finished and an NTP server answered. The copies, both clock
 reads and the NTP check go to a buffer in `--out`, to be drained into a

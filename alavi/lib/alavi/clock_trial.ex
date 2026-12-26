@@ -2,14 +2,17 @@ defmodule Alavi.ClockTrial do
   @moduledoc """
   One clock write to one meter, on an operator's command, to see what it does
   (`mix alavi.clock_write`): the meter copied in full, an NTP check, the
-  meter clock read, one adjust or forced set (`Alavi.Modbus.ClockWrite`), the
-  clock read again, and the meter copied in full again.
+  meter clock read, one adjust, small set or forced set
+  (`Alavi.Modbus.ClockWrite`), the clock read again, and the meter copied in
+  full again.
 
   Nothing is written unless the first copy finished with no store failing and
-  the NTP check answered. The copies, both clock reads and the check go to
-  a buffer in `out_dir` (`Alavi.Buffer`), to be drained into a store like a
-  collector's; the write itself, which the batch has no field for yet, and
-  each step's outcome go to `out_dir/trial.json`.
+  the NTP check answered. A small set asked for too near a quarter hour of the
+  meter's clock waits, disconnected, until it is clear of it. The
+  copies, both clock reads and the check go to a buffer in `out_dir`
+  (`Alavi.Buffer`), to be drained into a store like a collector's; the write
+  itself, which the batch has no field for yet, and each step's outcome go to
+  `out_dir/trial.json`.
 
   The copies run `Alavi.Copy.Copier` as a poller does, each from empty
   progress, so each copies every entry the meter holds. The process is its
@@ -281,14 +284,28 @@ defmodule Alavi.ClockTrial do
 
   defp write(state, serial, check) do
     with :ok <- fresh(check, state),
-         {:ok, before, at, state} <- meter_clock(state, serial, "before"),
-         {:ok, request} <- request(state, check, before, at),
-         {:ok, state} <- send_write(state, request) do
-      after_write(state, serial)
-    else
-      {:error, why, state} -> {:error, why, state}
-      {:error, why} -> {:error, "no write built: #{inspect(why)}", state}
+         {:ok, before, at, state} <- meter_clock(state, serial, "before") do
+      state |> request(check, before, at) |> write(state, serial, check)
     end
+  end
+
+  defp write({:ok, request}, state, serial, _check) do
+    with {:ok, state} <- send_write(state, request), do: after_write(state, serial)
+  end
+
+  defp write({:error, {:near_boundary, ms}}, state, serial, check) do
+    with {:ok, state} <- wait(state, ms), do: write(state, serial, check)
+  end
+
+  defp write({:error, why}, state, _serial, _check),
+    do: {:error, "no write built: #{inspect(why)}", state}
+
+  # Disconnected, since a gateway may drop an idle connection. The clock reads
+  # in whole seconds, so a second more than asked.
+  defp wait(state, ms) do
+    state = close(state)
+    Process.sleep(ms + 1_000)
+    connect(put(state, "waited_ms", Map.get(state.record, "waited_ms", 0) + ms + 1_000))
   end
 
   defp fresh(check, state) do
@@ -326,6 +343,7 @@ defmodule Alavi.ClockTrial do
 
     case t.kind do
       :adjust -> ClockWrite.adjust(t.profile.name, meter_now, to, t.zone_offset_s)
+      :small_set -> ClockWrite.small_set(t.profile.name, meter_now, to, t.zone_offset_s)
       :set -> ClockWrite.set(t.profile.name, to, t.zone_offset_s)
     end
   end

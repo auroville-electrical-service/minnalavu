@@ -12,11 +12,14 @@ defmodule Alavi.Modbus.ClockWrite do
     ahead (`.92` unit 10, 2026-12-11). Its writes carry `to` less the
     meter's offset.
 
+  Three kinds:
 
   - `adjust/4` writes the clock register the collector reads (`MtrRT`),
-    by at most 120 s from the meter's time read just before. The bound is
-    ours (ADR 0107): ConfigView says the meter refuses more, but a 500 took
-    a 5.5 h step there.
+    by at most 120 s from the meter's time read just before. The 440 takes
+    it; two 500s refused every one sent as UTC.
+  - `small_set/4`, 500 only, writes `MtrTimeSet` under the same bound, and
+    only while the meter's time is clear of a quarter hour. The meter itself
+    limits neither.
   - `set/3` writes `MtrTimeSet`, a forced set of any size.
 
   Only the addresses in `allowlist/0`. Each entry's address, word order and
@@ -27,7 +30,7 @@ defmodule Alavi.Modbus.ClockWrite do
   @enforce_keys [:kind, :address, :words, :time]
   defstruct @enforce_keys
 
-  @typedoc "A clock write request, built only by `adjust/3` or `set/2`."
+  @typedoc "A clock write request, built only by `adjust/4`, `small_set/4` or `set/3`."
   @opaque t :: %__MODULE__{
             kind: kind(),
             address: 0..0xFFFF,
@@ -37,7 +40,7 @@ defmodule Alavi.Modbus.ClockWrite do
 
   @typedoc "A profile name, as in `contract/profiles/`."
   @type model :: String.t()
-  @type kind :: :adjust | :set
+  @type kind :: :adjust | :small_set | :set
   @type word_order :: :low_first | :high_first
   @typedoc "The frame a model takes a written time in."
   @type frame :: :local | :utc
@@ -51,9 +54,18 @@ defmodule Alavi.Modbus.ClockWrite do
           source: String.t()
         }
   @type error :: :not_allowed | :out_of_range | :step_too_large
+  @typedoc "Too near a quarter hour of the meter's clock; clear in this many milliseconds."
+  @type near_boundary :: {:near_boundary, pos_integer()}
   @type reply_error :: {:exception, 1..255} | :echo_mismatch
 
   @max_step_s 120
+
+  # Every survey interval in use is a multiple of 15 minutes, aligned to the
+  # hour, so a write clear of the quarter hours crosses no interval, day or
+  # month. The margin covers the time between reading the clock and the write
+  # landing.
+  @quarter_ms 15 * 60 * 1_000
+  @margin_ms 10_000
 
   # PDU address = register number − 40001: `MtrRT` 40174 on both; `MtrTimeSet`
   # 40074 on the 440 and 41872 on the 500.
@@ -87,6 +99,15 @@ defmodule Alavi.Modbus.ClockWrite do
     },
     %{
       model: "elite_500",
+      kind: :small_set,
+      address: 1871,
+      word_order: :high_first,
+      epoch: ~N[2000-01-01 00:00:00],
+      frame: :utc,
+      source: "elite_500-a"
+    },
+    %{
+      model: "elite_500",
       kind: :set,
       address: 1871,
       word_order: :high_first,
@@ -100,7 +121,7 @@ defmodule Alavi.Modbus.ClockWrite do
   @spec allowlist() :: [entry()]
   def allowlist, do: @allowlist
 
-  @doc "The largest step `adjust/3` builds, in seconds."
+  @doc "The largest step `adjust/4` and `small_set/4` build, in seconds."
   @spec max_step_s() :: pos_integer()
   def max_step_s, do: @max_step_s
 
@@ -115,6 +136,20 @@ defmodule Alavi.Modbus.ClockWrite do
   def adjust(model, meter_time, to, zone_offset_s) do
     with {:ok, entry} <- entry(model, :adjust),
          :ok <- within_step(meter_time, to),
+         do: build(entry, to, zone_offset_s)
+  end
+
+  # contract: test/alavi/modbus/clock_write_test.exs "small_set/4"
+  @doc """
+  As `adjust/4`, but a forced set, built only while `meter_time` is further
+  than the step and a margin from the quarter hours either side of it.
+  """
+  @spec small_set(model(), NaiveDateTime.t(), NaiveDateTime.t(), integer()) ::
+          {:ok, t()} | {:error, error() | near_boundary()}
+  def small_set(model, meter_time, to, zone_offset_s) do
+    with {:ok, entry} <- entry(model, :small_set),
+         :ok <- within_step(meter_time, to),
+         :ok <- clear_of_quarter(meter_time, to),
          do: build(entry, to, zone_offset_s)
   end
 
@@ -139,6 +174,21 @@ defmodule Alavi.Modbus.ClockWrite do
     if abs(NaiveDateTime.diff(to, meter_time, :millisecond)) <= @max_step_s * 1000,
       do: :ok,
       else: {:error, :step_too_large}
+  end
+
+  defp clear_of_quarter(meter_time, to) do
+    keep_off = abs(NaiveDateTime.diff(to, meter_time, :millisecond)) + @margin_ms
+
+    since =
+      meter_time
+      |> NaiveDateTime.diff(~N[2000-01-01 00:00:00], :millisecond)
+      |> Integer.mod(@quarter_ms)
+
+    cond do
+      since < keep_off -> {:error, {:near_boundary, keep_off - since}}
+      since > @quarter_ms - keep_off -> {:error, {:near_boundary, @quarter_ms - since + keep_off}}
+      true -> :ok
+    end
   end
 
   defp build(entry, to, zone_offset_s) do

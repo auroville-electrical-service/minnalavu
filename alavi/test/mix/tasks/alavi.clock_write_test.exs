@@ -37,6 +37,10 @@ defmodule Mix.Tasks.Alavi.ClockWriteTest do
     assert t.ntp_port == 123
   end
 
+  test "--kind small_set is a small set", ctx do
+    assert {:ok, %ClockTrial{kind: :small_set}} = ClockWrite.parse(args(ctx, kind: "small_set"))
+  end
+
   test "--plus may be left out, and is then no step", ctx do
     assert {:ok, %ClockTrial{plus_s: 0}} = ClockWrite.parse(args(ctx))
   end

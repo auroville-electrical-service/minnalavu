@@ -8,11 +8,17 @@ defmodule Mix.Tasks.Alavi.ClockWrite do
         --ntp pool.ntp.org --out ../data/clock-trial/440-adjust
 
   - `--kind adjust` writes the clock register, at most 120 s from the
-    meter's time; `--kind set` writes `MtrTimeSet`, any distance.
+    meter's time; `--kind set` writes `MtrTimeSet`, any distance;
+    `--kind small_set`, for a 500, writes `MtrTimeSet` at most 120 s from
+    the meter's time, waiting up to about 5 minutes for its clock to be
+    clear of a quarter hour.
   - `--to ntp` aims at NTP time in the meter's zone (`--zone`, its offset
     from UTC); `--to meter` at the meter's own time. A 500 takes a written
-    time as UTC, so `--zone` must be the offset the meter itself is set to. `--plus <seconds>` is
-    added to either, so a clock can be stepped off on purpose.
+    time as UTC, so `--zone` must be the offset the meter itself is set to.
+    `--plus <seconds>` is added to either, so a clock can be stepped off on
+    purpose, or stepped part of the way. The target is rounded to the second,
+    so the largest step forward from `--to meter` is `--plus 119`; a longer
+    one is refused, after the first copy.
   - `--out` must not exist yet: the copies, clock reads and NTP check go to
     a buffer there, and the write and each step's outcome to `trial.json`.
 
@@ -64,7 +70,12 @@ defmodule Mix.Tasks.Alavi.ClockWrite do
     with {:ok, opts} <- switches(args),
          {:ok, framing} <-
            pick(opts[:framing], %{"tcp" => :tcp, "rtu_over_tcp" => :rtu_over_tcp}, "--framing"),
-         {:ok, kind} <- pick(opts[:kind], %{"adjust" => :adjust, "set" => :set}, "--kind"),
+         {:ok, kind} <-
+           pick(
+             opts[:kind],
+             %{"adjust" => :adjust, "small_set" => :small_set, "set" => :set},
+             "--kind"
+           ),
          {:ok, base} <- pick(opts[:to], %{"ntp" => :ntp, "meter" => :meter}, "--to"),
          {:ok, zone} <- zone(opts[:zone]),
          {:ok, profile} <- profile(opts[:model]),

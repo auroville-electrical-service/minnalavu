@@ -30,6 +30,7 @@ defmodule Alavi.Modbus.ReadOnlyTest do
   # The two modules allowed to build a write request.
   @selector "alavi/modbus/selector.ex"
   @clock_write "alavi/modbus/clock_write.ex"
+  @clock_builders [:adjust, :small_set, :set]
   # The one module allowed to ask for one, and to have it sent.
   @session "alavi/selectors/session.ex"
   @client "alavi/modbus/client.ex"
@@ -93,7 +94,12 @@ defmodule Alavi.Modbus.ReadOnlyTest do
             uniq: true,
             do: {relative(file), call}
 
-      assert Enum.sort(callers) == [{@trial, :adjust}, {@trial, :set}, {@trial, :write_clock}]
+      assert Enum.sort(callers) == [
+               {@trial, :adjust},
+               {@trial, :set},
+               {@trial, :small_set},
+               {@trial, :write_clock}
+             ]
     end
 
     test "only the selector session asks for a selector write, or has one sent" do
@@ -299,16 +305,16 @@ defmodule Alavi.Modbus.ReadOnlyTest do
     found
   end
 
-  # Calls of `ClockWrite.adjust` or `ClockWrite.set` (by alias, or `apply/3`),
+  # Calls that build a clock write (by alias, or `apply/3`),
   # and any mention of `write_clock` at all: a call, a capture, or the bare atom.
   defp clock_calls(file) do
     {_, found} =
       Macro.prewalk(quoted(file), [], fn
-        {:., _, [{:__aliases__, _, parts}, fun]} = node, acc when fun in [:adjust, :set] ->
+        {:., _, [{:__aliases__, _, parts}, fun]} = node, acc when fun in @clock_builders ->
           {node, if(List.last(parts) == :ClockWrite, do: [fun | acc], else: acc)}
 
         {:apply, _, [{:__aliases__, _, parts}, fun | _]} = node, acc
-        when fun in [:adjust, :set] ->
+        when fun in @clock_builders ->
           {node, if(List.last(parts) == :ClockWrite, do: [fun | acc], else: acc)}
 
         {:write_clock, _, _} = node, acc ->

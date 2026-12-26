@@ -14,6 +14,7 @@ defmodule Alavi.Modbus.ClockWriteTest do
     {"elite_440", :adjust, 173, :low_first, ~N[1988-01-01 00:00:00], :local, "elite_440-a"},
     {"elite_440", :set, 73, :low_first, ~N[1988-01-01 00:00:00], :local, "elite_440-a"},
     {"elite_500", :adjust, 173, :high_first, ~N[2000-01-01 00:00:00], :utc, "elite_500-a"},
+    {"elite_500", :small_set, 1871, :high_first, ~N[2000-01-01 00:00:00], :utc, "elite_500-a"},
     {"elite_500", :set, 1871, :high_first, ~N[2000-01-01 00:00:00], :utc, "elite_500-a"}
   ]
 
@@ -90,6 +91,77 @@ defmodule Alavi.Modbus.ClockWriteTest do
     end
   end
 
+  describe "small_set/4" do
+    @clear ~N[2026-12-06 12:07:30]
+
+    test "writes the 500's MtrTimeSet, in UTC" do
+      # 12:07:30 IST is 06:37:30 UTC: 849,850,650 s after 2000 (0x32A7_BF2A).
+      assert {:ok, w} = ClockWrite.small_set("elite_500", @clear, @clear, @ist)
+      assert ClockWrite.bytes(w) == <<16, 1871::16, 2::16, 4, 0x32A7::16, 0xBF2A::16>>
+      assert {ClockWrite.kind(w), ClockWrite.time(w)} == {:small_set, @clear}
+    end
+
+    test "steps at most 120 s either way, and on no other model" do
+      for step <- [-120, 120] do
+        to = NaiveDateTime.add(@clear, step)
+        assert {:ok, _} = ClockWrite.small_set("elite_500", @clear, to, @ist)
+      end
+
+      for step_ms <- [-120_001, 120_001] do
+        to = NaiveDateTime.add(@clear, step_ms, :millisecond)
+        assert {:error, :step_too_large} = ClockWrite.small_set("elite_500", @clear, to, @ist)
+      end
+
+      assert {:error, :not_allowed} = ClockWrite.small_set("elite_440", @clear, @clear, @ist)
+    end
+
+    test "is refused within the step and 10 s of a quarter hour, saying how long to wait" do
+      # A 60 s step keeps 70 s off 12:00 and 12:15, both ways.
+      for {time, wait_ms} <- [
+            {~N[2026-12-06 12:00:00.000], 70_000},
+            {~N[2026-12-06 12:01:09.999], 1},
+            {~N[2026-12-06 12:13:50.001], 139_999},
+            {~N[2026-12-06 23:59:59.000], 71_000}
+          ],
+          step <- [-60, 60] do
+        to = NaiveDateTime.add(time, step)
+
+        assert {:error, {:near_boundary, ^wait_ms}} =
+                 ClockWrite.small_set("elite_500", time, to, @ist)
+      end
+
+      for time <- [~N[2026-12-06 12:01:10.000], ~N[2026-12-06 12:13:50.000]], step <- [-60, 60] do
+        to = NaiveDateTime.add(time, step)
+        assert {:ok, _} = ClockWrite.small_set("elite_500", time, to, @ist)
+      end
+    end
+
+    property "what is built keeps the clock in one quarter hour, 10 s clear; what is refused is built after the wait" do
+      check all at_ms <- integer(0..(86_400_000 - 1)),
+                step_ms <- integer(-120_000..120_000),
+                max_runs: 1_000 do
+        shifted = fn ms ->
+          time = NaiveDateTime.add(~N[2026-12-31 00:00:00.000], at_ms + ms, :millisecond)
+          {time, NaiveDateTime.add(time, step_ms, :millisecond)}
+        end
+
+        {time, to} = shifted.(0)
+
+        case ClockWrite.small_set("elite_500", time, to, @ist) do
+          {:ok, _} ->
+            ends = [at_ms, at_ms + step_ms]
+            first = Enum.min(ends) - 10_000
+            last = Enum.max(ends) + 10_000 - 1
+            assert Integer.floor_div(first, 900_000) == Integer.floor_div(last, 900_000)
+
+          {:error, {:near_boundary, wait_ms}} ->
+            {time, to} = shifted.(wait_ms)
+            assert {:ok, _} = ClockWrite.small_set("elite_500", time, to, @ist)
+        end
+      end
+    end
+  end
+
   describe "set/3" do
     test "writes each model's MtrTimeSet, any distance from the meter's time" do
       assert {:ok, w440} = ClockWrite.set("elite_440", @noon, 0)
@@ -112,6 +184,8 @@ defmodule Alavi.Modbus.ClockWriteTest do
     check all e <- member_of(ClockWrite.allowlist()),
               seconds <- integer(0..0xFFFF_FFFF),
               zone <- integer((-12 * 3600)..(14 * 3600)),
+              # A small set is built only clear of a quarter hour.
+              e.kind != :small_set or rem(seconds + zone + 86_400, 900) in 10..890,
               max_runs: 1_000 do
       sent = NaiveDateTime.add(e.epoch, seconds)
       to = if e.frame == :utc, do: NaiveDateTime.add(sent, zone), else: sent
@@ -119,6 +193,7 @@ defmodule Alavi.Modbus.ClockWriteTest do
       {:ok, w} =
         case e.kind do
           :adjust -> ClockWrite.adjust(e.model, to, to, zone)
+          :small_set -> ClockWrite.small_set(e.model, to, to, zone)
           :set -> ClockWrite.set(e.model, to, zone)
         end
 

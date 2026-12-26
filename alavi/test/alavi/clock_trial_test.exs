@@ -107,6 +107,50 @@ defmodule Alavi.ClockTrialTest do
     assert time(r["after"]) |> NaiveDateTime.diff(time(r["written"]["time"])) |> abs() <= 2
   end
 
+  # A 500 on IST whose clock is `into_s` seconds past a quarter hour now.
+  defp start_500!(into_s) do
+    ahead = Integer.mod(into_s - System.os_time(:second), 900)
+    start!("elite_500", 3, &(&1 |> Meter.clock(19_800 + ahead, 0) |> Meter.zone(19_800)))
+  end
+
+  defp small_set(ctx, port, plus_s) do
+    trial(ctx, port, FakeNtp.start!(now_ntp()), "elite_500", 3,
+      kind: :small_set,
+      plus_s: plus_s,
+      zone_offset_s: 19_800
+    )
+  end
+
+  test "a small set on a 500 clear of a quarter hour steps its clock at once", ctx do
+    {_sim, port} = start_500!(400)
+
+    assert :ok = ClockTrial.run(small_set(ctx, port, -90))
+    r = record(ctx)
+    assert {r["kind"], r["written"]["reply"]} == {"small_set", "ok"}
+    assert step_s(r) in -91..-88
+    refute Map.has_key?(r, "waited_ms")
+  end
+
+  test "a small set asked for just after a quarter hour waits until clear of it", ctx do
+    {_sim, port} = start_500!(2)
+
+    assert :ok = ClockTrial.run(small_set(ctx, port, 0))
+    r = record(ctx)
+    assert r["waited_ms"] > 0
+    assert r["written"]["reply"] == "ok"
+    before = time(r["before"])
+    assert rem(before.minute, 15) == 0 and before.second >= 10
+  end
+
+  test "a small set beyond 120 s is not built, so not sent", ctx do
+    {_sim, port} = start_500!(400)
+
+    assert {:error, "no write built: :step_too_large"} =
+             ClockTrial.run(small_set(ctx, port, 300))
+
+    refute Map.has_key?(record(ctx), "written")
+  end
+
   test "with no NTP answer nothing is copied or written", ctx do
     {_sim, port} = start!("elite_440", 1)
     t = trial(ctx, port, FakeNtp.start!(fn _ -> :drop end), "elite_440", 1, plus_s: 60)
