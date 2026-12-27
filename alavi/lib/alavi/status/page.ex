@@ -1,7 +1,7 @@
 defmodule Alavi.Status.Page do
   @moduledoc """
-  The status pages, from an `Alavi.Status.Snapshot`, with no script and no
-  form. The summary (`render/2`) stays small whatever the number of meters: the
+  The status pages but a meter's own (`Alavi.Status.MeterPage`), from an
+  `Alavi.Status.Snapshot`, with no script and no form. The summary (`render/2`) stays small whatever the number of meters: the
   collector, clock, uplink and buffer, endpoints and meters counted by state
   (`Alavi.Status.Health`), in full only what is not OK in its last round, and
   a link to each endpoint's own page (`endpoint/3`), which holds its rounds,
@@ -10,19 +10,9 @@ defmodule Alavi.Status.Page do
   devices. Measurement only: values as read, never a difference between two.
   """
 
-  alias Alavi.Status.{Health, Snapshot}
+  import Alavi.Status.Html
 
-  @style """
-  body{font:14px/1.4 system-ui,sans-serif;margin:16px;color:#111;background:#fff}
-  h1{font-size:20px}h2{font-size:17px;margin-top:28px;border-bottom:1px solid #999}
-  h3{font-size:15px;margin-top:20px}
-  table{border-collapse:collapse;margin:4px 0 8px}
-  th,td{border:1px solid #ccc;padding:2px 6px;text-align:left;vertical-align:top}
-  th{background:#eee}
-  code,.mono{font-family:monospace;word-break:break-all}
-  .bad{background:#fdd;color:#900;font-weight:bold}.warn{background:#ffe8b0}
-  .ok{color:#060}.note{color:#555}.eps a{margin-right:10px;white-space:nowrap}
-  """
+  alias Alavi.Status.{Health, Snapshot}
 
   @states [
     ok: "OK",
@@ -63,24 +53,13 @@ defmodule Alavi.Status.Page do
         :error
 
       e ->
-        {:ok, page("alavi status: #{e.host}:#{e.port}", refresh_s, endpoint_body(e, refresh_s))}
+        {:ok,
+         page("alavi status: #{e.host}:#{e.port}", refresh_s, endpoint_body(e, n, refresh_s))}
     end
   end
 
-  defp page(title, refresh_s, body) do
-    IO.iodata_to_binary([
-      ~s|<!doctype html><html lang="en"><head><meta charset="utf-8">|,
-      ~s|<meta http-equiv="refresh" content="#{refresh_s}">|,
-      ~s|<meta name="viewport" content="width=device-width, initial-scale=1">|,
-      "<title>",
-      text(title),
-      "</title><style>",
-      @style,
-      "</style></head><body>",
-      body,
-      "</body></html>"
-    ])
-  end
+  defp page(title, refresh_s, body),
+    do: document(title, ~s|<meta http-equiv="refresh" content="#{refresh_s}">|, body)
 
   defp summary(s) do
     [
@@ -261,7 +240,7 @@ defmodule Alavi.Status.Page do
 
   defp label(state), do: Keyword.fetch!(@states, state)
 
-  defp endpoint_body(e, refresh_s) do
+  defp endpoint_body(e, n, refresh_s) do
     state = Health.endpoint(e)
 
     [
@@ -288,7 +267,7 @@ defmodule Alavi.Status.Page do
       "<h2>Request latency</h2>",
       latency(e.meters),
       "<h2>Meters</h2>",
-      Enum.map(e.meters, &meter(e, &1))
+      Enum.map(e.meters, &meter(e, n, &1))
     ]
   end
 
@@ -416,7 +395,7 @@ defmodule Alavi.Status.Page do
   defp timeouts(0), do: text(0)
   defp timeouts(n), do: warn(n)
 
-  defp meter(e, m) do
+  defp meter(e, n, m) do
     state = Health.meter(e, m)
 
     [
@@ -425,6 +404,7 @@ defmodule Alavi.Status.Page do
       ": ",
       text(m.profile),
       "</h3>",
+      ~s|<p><a href="/endpoint/#{n}/meter/#{m.unit_id}">Live values</a></p>|,
       pairs([
         {"Last round", meter_state(state)},
         {"Last read", or_none(m.last_read_at, "never")},
@@ -496,49 +476,5 @@ defmodule Alavi.Status.Page do
       ~s|<p class="note">As read at start. The token is never shown.</p>|,
       table(["Setting", "Value"], Enum.map(settings, &[code(&1.key), code(&1.value)]))
     ]
-  end
-
-  defp pairs(rows) do
-    [
-      "<table>",
-      Enum.map(rows, fn {k, v} -> ["<tr><th>", k, "</th><td>", v, "</td></tr>"] end),
-      "</table>"
-    ]
-  end
-
-  defp table(heads, rows) do
-    [
-      "<table><tr>",
-      Enum.map(heads, &["<th>", &1, "</th>"]),
-      "</tr>",
-      Enum.map(rows, fn row -> ["<tr>", Enum.map(row, &["<td>", &1, "</td>"]), "</tr>"] end),
-      "</table>"
-    ]
-  end
-
-  defp ok(value), do: [~s|<span class="ok">|, text(value), "</span>"]
-  defp warn(value), do: [~s|<span class="warn">|, text(value), "</span>"]
-  defp bad(value), do: [~s|<span class="bad">|, text(value), "</span>"]
-  defp code(value), do: ["<code>", text(value), "</code>"]
-  defp none(message), do: [~s|<p class="note">|, message, "</p>"]
-  defp none_text(message), do: [~s|<span class="note">|, message, "</span>"]
-
-  defp or_none(value, absent \\ "none")
-  defp or_none(nil, absent), do: none_text(absent)
-  defp or_none(value, _absent), do: text(value)
-
-  defp text(value), do: value |> to_string() |> escape()
-
-  defp escape(string) do
-    for <<char <- string>>, into: "" do
-      case char do
-        ?& -> "&amp;"
-        ?< -> "&lt;"
-        ?> -> "&gt;"
-        ?" -> "&quot;"
-        ?' -> "&#39;"
-        other -> <<other>>
-      end
-    end
   end
 end

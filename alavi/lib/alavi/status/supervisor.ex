@@ -1,24 +1,31 @@
 defmodule Alavi.Status.Supervisor do
   @moduledoc """
-  The status process and the status page's server, beside `Alavi.Collector`
+  The status process, the holder of the page's watches (`Alavi.Live.Viewer`)
+  and the status page's server, beside `Alavi.Collector`
   rather than inside it, so that their crash restarts nothing that polls or
   buffers. `Alavi.Application` starts it `:temporary`: should it give up, the
   collector goes on without a status. Should it not start at all, that is
   logged and it returns `:ignore`, so the collector still starts.
 
   `port` is the status page's, from the settings' `status.port`; the server
-  binds 127.0.0.1 whatever it is (`Alavi.Status.Web`).
+  binds 127.0.0.1 whatever it is (`Alavi.Status.Web`). `viewer` names the
+  holder, and `pollers` the `Alavi.Pollers` whose meters the page may watch.
   """
 
   use Supervisor
 
   require Logger
 
-  alias Alavi.{Config, Settings, Status}
+  alias Alavi.{Config, Pollers, Settings, Status}
+  alias Alavi.Live.Viewer
   alias Alavi.Status.Web
 
   @type option ::
-          {:status, [Status.option()]} | {:port, :inet.port_number()} | {:name, atom()}
+          {:status, [Status.option()]}
+          | {:port, :inet.port_number()}
+          | {:viewer, atom()}
+          | {:pollers, atom()}
+          | {:name, atom()}
 
   # contract: test/alavi/status_test.exs "Supervisor.start_link/1"
   @spec start_link([option()]) :: Supervisor.on_start()
@@ -43,6 +50,8 @@ defmodule Alavi.Status.Supervisor do
     do: [
       status: Status.options(settings, config, version),
       port: settings.status.port,
+      viewer: Viewer,
+      pollers: Pollers,
       name: __MODULE__
     ]
 
@@ -50,12 +59,18 @@ defmodule Alavi.Status.Supervisor do
   def init(opts) do
     status = Keyword.fetch!(opts, :status)
 
+    viewer = Keyword.fetch!(opts, :viewer)
+
     web = [
       port: Keyword.fetch!(opts, :port),
       status: Keyword.fetch!(status, :name),
+      viewer: viewer,
+      pollers: Keyword.fetch!(opts, :pollers),
       root: status |> Keyword.fetch!(:file) |> Path.dirname()
     ]
 
-    Supervisor.init([{Status, status}, {Web, web}], strategy: :one_for_one)
+    Supervisor.init([{Status, status}, {Viewer, name: viewer}, {Web, web}],
+      strategy: :one_for_one
+    )
   end
 end

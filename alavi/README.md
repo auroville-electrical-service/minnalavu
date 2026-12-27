@@ -258,9 +258,23 @@ and recent failures, and per meter the serial expected and read (a mismatch is
 marked), the product code, the firmware names, the register values as read and
 the missed reads.
 
-What it does not do: it never acts. There is no control on it: no settings
-editing, no "poll now", no register read; any method but GET (and HEAD) is
-refused. It listens on 127.0.0.1 only, set in the code: no setting makes it
+Each meter has a page too, `/endpoint/<n>/meter/<unit>`, linked from its
+endpoint's, where an operator starts and stops a **live view**: voltages,
+currents, powers, power factors, angles and THD, read about once a second, in
+the rows, units and signs of ConfigView's Instantaneous Values screen, with
+four decimals and `-` for not a number. Nothing of it is stored or sent. It
+shows the age of the values, and says that the line is in use by the
+collector, or that the meter is not answering, rather than show values older
+than 3 s. It ends some seconds after the page is closed, after 10 minutes, or
+when the nightly copy starts, during which none can start; an endpoint has one
+at a time.
+
+What it does not do: starting and stopping a live view is the only thing it
+can do, and that only reads. There is no other control: no settings editing,
+no "poll now", nothing written to a meter. A request to start or stop must
+come from the page itself (its `Origin`, and a token in the page, new at each
+start); a page loaded before the collector last started must be reloaded. It
+listens on 127.0.0.1 only, set in the code: no setting makes it
 reachable from the network, and a request whose `Host` is not
 `127.0.0.1:<port>` or `localhost:<port>` is refused, so another web page the
 browser opens cannot read it. It never shows the token. It shows register

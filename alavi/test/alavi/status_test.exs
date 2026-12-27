@@ -692,7 +692,9 @@ defmodule Alavi.StatusTest do
           tick_ms: 60_000,
           name: :"status_#{System.unique_integer([:positive])}"
         ],
-        port: 0
+        port: 0,
+        viewer: :"viewer_#{System.unique_integer([:positive])}",
+        pollers: :no_pollers
       ]
 
       sup = start_supervised!({Status.Supervisor, opts})
@@ -720,7 +722,13 @@ defmodule Alavi.StatusTest do
 
     test "a status that cannot start is logged, and ignored", %{tmp_dir: dir} do
       Process.flag(:trap_exit, true)
-      opts = [status: [file: Path.join(dir, "status.json"), name: :no_status], port: 0]
+
+      opts = [
+        status: [file: Path.join(dir, "status.json"), name: :no_status],
+        port: 0,
+        viewer: :no_viewer,
+        pollers: :no_pollers
+      ]
 
       log = capture_log(fn -> assert :ignore = Status.Supervisor.start_link(opts) end)
       assert log =~ "collecting goes on without it"

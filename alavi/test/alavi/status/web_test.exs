@@ -4,8 +4,10 @@ defmodule Alavi.Status.WebTest do
   import Alavi.PollerCase
   import ExUnit.CaptureLog
 
-  alias Alavi.{FirmwareRead, Reading, Settings, Status}
+  alias Alavi.{FirmwareRead, Pollers, Reading, Settings, Status}
+  alias Alavi.Live.Viewer
   alias Alavi.Status.{Snapshot, Web}
+  alias Simulator.Meter
 
   @moduletag :tmp_dir
   @now ~U[2026-11-14 10:00:00Z]
@@ -18,6 +20,9 @@ defmodule Alavi.Status.WebTest do
     {:ok, settings} = Settings.parse(json)
     settings
   end
+
+  defp web(status, dir, live \\ [viewer: :no_viewer, pollers: :no_pollers]),
+    do: [port: 0, status: status, root: dir] ++ live
 
   # A status for one endpoint with meters 1 and 3, and its page on a free port.
   defp start!(dir) do
@@ -35,7 +40,7 @@ defmodule Alavi.Status.WebTest do
     ]
 
     start_supervised!({Status, opts})
-    port = {Web, port: 0, status: name, root: dir} |> start_supervised!() |> web_port()
+    port = {Web, web(name, dir)} |> start_supervised!() |> web_port()
     :ok = eventually!(fn -> Status.read(name).buffer != nil end)
     {name, port}
   end
@@ -55,13 +60,14 @@ defmodule Alavi.Status.WebTest do
   end
 
   # One request on its own connection; returns the status code, headers (lowercased names) and body.
-  defp request(port, method, path, host \\ :default) do
+  defp request(port, method, path, host \\ :default, more \\ []) do
     host = if host == :default, do: "127.0.0.1:#{port}", else: host
     host_line = if host, do: "Host: #{host}\r\n", else: ""
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
 
-    :ok =
-      :gen_tcp.send(socket, "#{method} #{path} HTTP/1.1\r\n#{host_line}Connection: close\r\n\r\n")
+    more = Enum.map(more, fn {name, value} -> "#{name}: #{value}\r\n" end)
+    head = ["#{method} #{path} HTTP/1.1\r\n", host_line, more, "Connection: close\r\n\r\n"]
+    :ok = :gen_tcp.send(socket, head)
 
     [head, body] = socket |> recv_all("") |> String.split("\r\n\r\n", parts: 2)
     ["HTTP/1.1 " <> <<code::binary-size(3)>> <> _ | lines] = String.split(head, "\r\n")
@@ -102,7 +108,7 @@ defmodule Alavi.Status.WebTest do
 
       log =
         capture_log(fn ->
-          assert :ignore = Web.start_link(port: port, status: :no_status, root: dir)
+          assert :ignore = Web.start_link(Keyword.put(web(:no_status, dir), :port, port))
         end)
 
       assert log =~ "cannot listen on 127.0.0.1:#{port}"
@@ -199,6 +205,158 @@ defmodule Alavi.Status.WebTest do
     end
   end
 
+  # A simulated 440 at unit 1 and 500 at unit 3, polled, and the pages of their endpoint.
+  defp start_live!(dir) do
+    n = System.unique_integer([:positive])
+    {status, viewer, pollers} = {:"status_#{n}", :"viewer_#{n}", :"pollers_#{n}"}
+    m440 = Meter.new(1, Simulator.Profile.load!("elite_440"))
+    m500 = Meter.new(3, Simulator.Profile.load!("elite_500"))
+    {sim, meter_port} = start_chain!(:tcp, [m440, m500])
+
+    config =
+      config!([endpoint(meter_port, "tcp", [meter(1, "elite_440"), meter(3, "elite_500")])])
+
+    start_supervised!(
+      {Status,
+       config: config,
+       settings: [],
+       version: "0.1.0",
+       buffer: :no_such_buffer,
+       file: Path.join(dir, "status.json"),
+       clock: &DateTime.utc_now/0,
+       tick_ms: 60_000,
+       name: status}
+    )
+
+    start_supervised!(
+      {Pollers,
+       config: config,
+       sink: {Alavi.TestSink, self()},
+       clock: &DateTime.utc_now/0,
+       raw_log: raw_log(),
+       status: status,
+       selectors_dir: selectors_dir!(),
+       watch: %{every_ms: 50, keep_ms: 60_000, limit_ms: 60_000},
+       name: pollers}
+    )
+
+    start_supervised!({Viewer, name: viewer})
+    live = [viewer: viewer, pollers: pollers]
+    port = {Web, web(status, dir, live)} |> start_supervised!() |> web_port()
+    {sim, port}
+  end
+
+  defp token(port, page) do
+    {200, _headers, body} = request(port, "GET", page)
+    [_, token] = Regex.run(~r/data-token="([^"]+)"/, body)
+    token
+  end
+
+  defp from_page(port, token),
+    do: [{"Origin", "http://127.0.0.1:#{port}"}, {"X-Alavi-Token", token}, {"Content-Length", 0}]
+
+  describe "GET /endpoint/<n>/meter/<unit>" do
+    test "is the one page with a script, its own, and no refresh", %{tmp_dir: dir} do
+      {_status, port} = start!(dir)
+      {200, headers, body} = request(port, "GET", "/endpoint/1/meter/3")
+      assert headers["content-security-policy"] =~ "script-src 'self'; connect-src 'self'"
+      assert headers["content-security-policy"] =~ "default-src 'none'"
+      assert Regex.scan(~r/<script[^>]*>/, body) == [[~s|<script src="/live.js" defer>|]]
+      refute body =~ "http-equiv"
+
+      {200, headers, script} = request(port, "GET", "/live.js")
+      assert headers["content-type"] == "text/javascript; charset=utf-8"
+      assert script =~ "X-Alavi-Token"
+      {200, headers, _body} = request(port, "GET", "/")
+      refute headers["content-security-policy"] =~ "script-src"
+    end
+
+    test "a unit or an endpoint not in the config gets 404", %{tmp_dir: dir} do
+      {_status, port} = start!(dir)
+
+      for path <- ~w(/endpoint/1/meter/2 /endpoint/2/meter/1 /endpoint/1/meter/x
+                     /endpoint/1/meter/ /endpoint/1/meter /endpoint/1/meter/01) do
+        assert {404, _, _} = request(port, "GET", path)
+      end
+    end
+  end
+
+  describe "POST /endpoint/<n>/meter/<unit>/watch" do
+    @start "/endpoint/1/meter/1/watch"
+
+    test "starts a watch, shown by its ID until it is stopped", %{tmp_dir: dir} do
+      {sim, port} = start_live!(dir)
+      Simulator.live(sim, 1, "voltage_l1", Decimal.new("231.5"))
+      by_page = from_page(port, token(port, "/endpoint/1/meter/1"))
+      assert {200, _, id} = request(port, "POST", @start, :default, by_page)
+
+      :ok =
+        eventually!(fn ->
+          {200, _, json} = request(port, "GET", "/watch/#{id}")
+          %{"over" => false, "html" => html} = JSON.decode!(json)
+          html =~ "231.5000"
+        end)
+
+      assert {409, _, "Unit 1 on the same line is being watched" <> _} =
+               request(port, "POST", "/endpoint/1/meter/3/watch", :default, by_page)
+
+      assert {200, _, _} = request(port, "POST", "/watch/#{id}/stop", :default, by_page)
+
+      :ok =
+        eventually!(fn ->
+          {200, _, json} = request(port, "GET", "/watch/#{id}")
+
+          JSON.decode!(json) == %{
+            "over" => true,
+            "html" => ~s|<p><span class="warn">Stopped.</span></p>|
+          }
+        end)
+    end
+
+    test "is refused unless this site's own page asks", %{tmp_dir: dir} do
+      {_sim, port} = start_live!(dir)
+      token = token(port, "/endpoint/1/meter/1")
+      own = "http://127.0.0.1:#{port}"
+
+      for headers <- [
+            [],
+            [{"X-Alavi-Token", token}],
+            [{"Origin", own}],
+            [{"Origin", own}, {"X-Alavi-Token", token <> "x"}],
+            [{"Origin", own}, {"X-Alavi-Token", ""}],
+            [{"Origin", "http://evil.example"}, {"X-Alavi-Token", token}],
+            [{"Origin", "null"}, {"X-Alavi-Token", token}],
+            [{"Origin", "http://localhost:#{port}"}, {"X-Alavi-Token", token}]
+          ],
+          path <- [@start, "/watch/some-id/stop"] do
+        headers = [{"Content-Length", 0} | headers]
+        assert {403, _, "Refused" <> _} = request(port, "POST", path, :default, headers)
+      end
+
+      by_page = from_page(port, token)
+      assert {421, _, _} = request(port, "POST", @start, "evil.example:#{port}", by_page)
+      assert {405, %{"allow" => "POST"}, _} = request(port, "GET", @start)
+      # Nothing above started one.
+      assert {200, _, _id} = request(port, "POST", @start, :default, by_page)
+    end
+
+    test "says so when the collector's pollers or viewer are not running", %{tmp_dir: dir} do
+      {_status, port} = start!(dir)
+      by_page = from_page(port, token(port, "/endpoint/1/meter/1"))
+      assert {409, _, body} = request(port, "POST", @start, :default, by_page)
+      assert body =~ "not reading this line just now"
+      assert {503, _, _} = request(port, "GET", "/watch/some-id")
+      assert {503, _, _} = request(port, "POST", "/watch/some-id/stop", :default, by_page)
+    end
+
+    test "a watch not known gets 404", %{tmp_dir: dir} do
+      {_sim, port} = start_live!(dir)
+      by_page = from_page(port, token(port, "/endpoint/1/meter/1"))
+      assert {404, _, _} = request(port, "GET", "/watch/some-id")
+      assert {404, _, _} = request(port, "POST", "/watch/some-id/stop", :default, by_page)
+    end
+  end
+
   describe "requests" do
     test "the token appears in neither response", %{tmp_dir: dir} do
       {_status, port} = start!(dir)
@@ -250,7 +408,7 @@ defmodule Alavi.Status.WebTest do
     end
 
     test "a status that is not running gets 503, and the server goes on", %{tmp_dir: dir} do
-      pid = start_supervised!({Web, port: 0, status: :no_such_status, root: dir})
+      pid = start_supervised!({Web, web(:no_such_status, dir)})
       port = web_port(pid)
       assert {503, _, _} = request(port, "GET", "/")
       assert Process.alive?(pid)

@@ -1,0 +1,72 @@
+defmodule Alavi.Status.MeterPageTest do
+  use ExUnit.Case, async: true
+
+  alias Alavi.Live.{Maps, Sample}
+  alias Alavi.Status.MeterPage
+  alias Alavi.StatusFixture
+
+  @hostile "<script>alert(1)</script>"
+
+  defp look(event, age_ms \\ 400),
+    do: MeterPage.look(%{profile: "elite_440", event: event, age_ms: age_ms})
+
+  defp sample(serial \\ "SIM-1") do
+    {:ok, live} = Maps.fetch("elite_440")
+
+    {:sample,
+     %Sample{
+       serial: serial,
+       product_code: "ELITE440-445",
+       setup: %{"wiring" => {3, "LT 3-phase 4-wire"}},
+       at: ~U[2026-12-27 06:00:00Z],
+       meter_time: nil,
+       values: Map.new(live.registers, &{&1.key, Decimal.new("231.5")})
+     }}
+  end
+
+  describe "render/4" do
+    test "names the meter, and carries where to start a watch and the token" do
+      {:ok, html} = 25 |> StatusFixture.snapshot() |> MeterPage.render(2, 3, "tok-1")
+      assert html =~ "<h1>alavi meter #{StatusFixture.host(2)}:502 unit 3</h1>"
+      assert html =~ ~s|data-watch="/endpoint/2/meter/3/watch" data-token="tok-1"|
+      assert html =~ "SIM-8"
+      assert html =~ ~s|<a href="/endpoint/2">|
+    end
+  end
+
+  describe "look/1" do
+    test "shows fresh values with their age, what the meter sent escaped" do
+      assert %{over: false, html: html} = look(sample(@hostile))
+      assert html =~ "Read 0.4 s ago"
+      assert html =~ "<td>Line Voltage (V)</td><td>231.5000</td>"
+      assert html =~ "&lt;script&gt;"
+      refute html =~ "<script"
+    end
+
+    test "old values are not shown: the line is in use, or the meter slow" do
+      assert %{over: false, html: html} = look(sample(), 3_001)
+      assert html =~ "In use by the collector"
+      assert html =~ "3.0 s old"
+      refute html =~ "231.5"
+      assert look(:none).html =~ "Opening the meter"
+    end
+
+    test "a meter that does not answer is said to, with why" do
+      at = ~U[2026-12-27 06:00:00Z]
+      timeout = look({:missed, :timeout, at})
+      assert timeout.html =~ "Not answering</span> (timeout), 0.4 s ago. Still trying.</p>"
+      refute timeout.over
+      assert look({:missed, {:socket, :econnrefused}, at}).html =~ "(socket: econnrefused)"
+      assert look({:missed, {:exception, 6}, at}).html =~ "refused the read (6)"
+    end
+
+    test "every way a watch ends is over, and says why" do
+      for why <- [:stopped, :not_kept, :limit, :copying, :retiring, :poller_down] do
+        assert %{over: true, html: ~s|<p><span class="warn">Stopped| <> _} = look({:ended, why})
+      end
+
+      assert %{over: true, html: html} = look({:ended, {:refused, "power unit #{@hostile}"}})
+      assert html =~ "the values could be wrong: power unit &lt;script&gt;"
+    end
+  end
+end

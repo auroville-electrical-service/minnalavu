@@ -9,7 +9,15 @@ defmodule Alavi.Status.Web do
   `GET /` is the summary page and `GET /endpoint/<n>` the page of the `n`th
   endpoint in the polling config, from 1 (`Alavi.Status.Page`, each refreshing
   every #{@refresh_s} s); `GET /status.json` is the snapshot as `status.json`
-  holds it. `HEAD` of any answers the same headers. A `Host` other than `127.0.0.1:<port>` or
+  holds it. `GET /endpoint/<n>/meter/<unit>` is a meter's page
+  (`Alavi.Status.MeterPage`), the one page with a script, `GET /live.js`.
+  Its requests are the only ones that act, and only to read the meter:
+  `POST /endpoint/<n>/meter/<unit>/watch` starts a watch and answers its ID,
+  `GET /watch/<id>` answers what it has to show, and keeps it going, and
+  `POST /watch/<id>/stop` ends it. A `POST` must come from this site (its
+  `Origin`) and carry the token in the page, new at each start, or it gets 403.
+
+  `HEAD` of any page answers the same headers. A `Host` other than `127.0.0.1:<port>` or
   `localhost:<port>` gets 421, against DNS rebinding; another method 405;
   another path 404; a status that does not answer, 503.
 
@@ -25,17 +33,30 @@ defmodule Alavi.Status.Web do
   require Logger
   require Record
 
+  alias Alavi.Live.Viewer
   alias Alavi.Status
-  alias Alavi.Status.{Page, Snapshot}
+  alias Alavi.Status.{MeterPage, Page, Snapshot}
 
   Record.defrecordp(:mod, Record.extract(:mod, from_lib: "inets/include/httpd.hrl"))
 
   @loopback {127, 0, 0, 1}
   @html ~c"text/html; charset=utf-8"
+  @plain ~c"text/plain; charset=utf-8"
+  @javascript ~c"text/javascript; charset=utf-8"
   @csp ~c"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  @script_csp @csp ++ ~c"; script-src 'self'; connect-src 'self'"
 
-  @typedoc "`status`: the `Alavi.Status` to read; `root`: an existing directory, which httpd requires and never serves."
-  @type option :: {:port, :inet.port_number()} | {:status, GenServer.server()} | {:root, Path.t()}
+  @typedoc """
+  `status`: the `Alavi.Status` to read; `viewer`: the `Alavi.Live.Viewer`
+  that holds the watches, of the meters of `pollers`; `root`: an existing
+  directory, which httpd requires and never serves.
+  """
+  @type option ::
+          {:port, :inet.port_number()}
+          | {:status, GenServer.server()}
+          | {:viewer, GenServer.name()}
+          | {:pollers, Supervisor.supervisor()}
+          | {:root, Path.t()}
 
   @spec child_spec([option()]) :: Supervisor.child_spec()
   def child_spec(opts),
@@ -76,7 +97,10 @@ defmodule Alavi.Status.Web do
       server_tokens: :none,
       max_body_size: 1_024,
       logger: [error: :alavi_status],
-      alavi_status: Keyword.fetch!(opts, :status)
+      alavi_status: Keyword.fetch!(opts, :status),
+      alavi_viewer: Keyword.fetch!(opts, :viewer),
+      alavi_pollers: Keyword.fetch!(opts, :pollers),
+      alavi_token: Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
     ]
   end
 
@@ -87,24 +111,35 @@ defmodule Alavi.Status.Web do
     request = %{
       method: to_string(method),
       path: to_string(uri),
-      hosts: for({~c"host", host} <- headers, do: to_string(host))
+      hosts: header(headers, ~c"host"),
+      origins: header(headers, ~c"origin"),
+      tokens: header(headers, ~c"x-alavi-token")
     }
 
-    read = fn -> Status.read(:httpd_util.lookup(db, :alavi_status)) end
-    {code, head, body} = respond(request, :httpd_util.lookup(db, :port), read)
+    site = %{
+      port: :httpd_util.lookup(db, :port),
+      status: :httpd_util.lookup(db, :alavi_status),
+      viewer: :httpd_util.lookup(db, :alavi_viewer),
+      pollers: :httpd_util.lookup(db, :alavi_pollers),
+      token: :httpd_util.lookup(db, :alavi_token)
+    }
+
+    {code, head, body} = respond(request, site)
     {:proceed, [response: {:response, [{:code, code} | head], body}]}
   end
 
-  defp respond(request, port, read) do
-    with :ok <- host(request.hosts, port),
-         :ok <- method(request.method),
-         {:ok, render} <- route(request.path),
-         {:ok, snapshot} <- snapshot(read),
-         {:ok, type, body} <- render.(snapshot) do
-      answer(request.method, 200, type, body)
+  defp header(headers, name), do: for({^name, value} <- headers, do: to_string(value))
+
+  defp respond(request, site) do
+    with :ok <- host(request.hosts, site.port),
+         {:ok, allowed, handle} <- request.path |> String.split("/") |> route(),
+         :ok <- method(request.method, allowed),
+         :ok <- asked_by_page(request, allowed, site.token),
+         {:ok, type, body, csp} <- handle.(site) do
+      answer(request.method, 200, type, body, "content-security-policy": csp)
     else
       {:error, code, message, extra} ->
-        answer(request.method, code, ~c"text/plain; charset=utf-8", message, extra)
+        answer(request.method, code, @plain, message, [{:"content-security-policy", @csp} | extra])
     end
   end
 
@@ -116,27 +151,100 @@ defmodule Alavi.Status.Web do
          "Open this page as http://127.0.0.1:#{port}/ or http://localhost:#{port}/\n", []}
   end
 
-  defp method(method) when method in ["GET", "HEAD"], do: :ok
+  defp method(method, :get) when method in ["GET", "HEAD"], do: :ok
+  defp method("POST", :post), do: :ok
+  defp method(_method, :get), do: {:error, 405, "GET only.\n", [allow: ~c"GET, HEAD"]}
+  defp method(_method, :post), do: {:error, 405, "POST only.\n", [allow: ~c"POST"]}
 
-  defp method(_method),
-    do: {:error, 405, "This page only shows: GET only.\n", [allow: ~c"GET, HEAD"]}
+  # A page of another site can send a POST here, but not with this site's
+  # origin, nor with the token, which it cannot read.
+  defp asked_by_page(_request, :get, _token), do: :ok
 
-  defp route("/"), do: {:ok, &{:ok, @html, Page.render(&1, @refresh_s)}}
-  defp route("/status.json"), do: {:ok, &{:ok, ~c"application/json", Snapshot.to_json(&1)}}
+  defp asked_by_page(%{hosts: [host], origins: origins, tokens: tokens}, :post, token) do
+    if origins == ["http://" <> host] and match?([_], tokens) and
+         :crypto.hash(:sha256, tokens) == :crypto.hash(:sha256, token),
+       do: :ok,
+       else:
+         {:error, 403,
+          "Refused: not asked by this collector's own page, or by one loaded before it " <>
+            "last started. Reload the page.\n", []}
+  end
 
-  defp route("/endpoint/" <> n) do
-    if n =~ ~r/\A[1-9][0-9]{0,5}\z/,
-      do: {:ok, &endpoint(&1, String.to_integer(n))},
+  # The method a path takes, and what answers it.
+  defp route(["", ""]),
+    do: {:ok, :get, &shown(&1, fn s -> {:ok, @html, Page.render(s, @refresh_s), @csp} end)}
+
+  defp route(["", "status.json"]),
+    do:
+      {:ok, :get, &shown(&1, fn s -> {:ok, ~c"application/json", Snapshot.to_json(s), @csp} end)}
+
+  defp route(["", "live.js"]),
+    do: {:ok, :get, fn _site -> {:ok, @javascript, MeterPage.script(), @csp} end}
+
+  defp route(["", "endpoint", n]),
+    do: numbered([n], :get, fn site, [n] -> shown(site, &endpoint(&1, n)) end)
+
+  defp route(["", "endpoint", n, "meter", unit]),
+    do:
+      numbered([n, unit], :get, fn site, [n, unit] -> shown(site, &meter(&1, n, unit, site)) end)
+
+  defp route(["", "endpoint", n, "meter", unit, "watch"]),
+    do:
+      numbered([n, unit], :post, fn site, [n, unit] -> shown(site, &watch(&1, n, unit, site)) end)
+
+  defp route(["", "watch", id]), do: {:ok, :get, &look(&1, id)}
+  defp route(["", "watch", id, "stop"]), do: {:ok, :post, &stop(&1, id)}
+  defp route(_path), do: not_found()
+
+  defp numbered(texts, method, handle) do
+    if Enum.all?(texts, &(&1 =~ ~r/\A[1-9][0-9]{0,5}\z/)),
+      do: {:ok, method, &handle.(&1, Enum.map(texts, fn text -> String.to_integer(text) end))},
       else: not_found()
   end
 
-  defp route(_path), do: not_found()
-
   defp endpoint(snapshot, n) do
     case Page.endpoint(snapshot, n, @refresh_s) do
-      {:ok, body} -> {:ok, @html, body}
+      {:ok, body} -> {:ok, @html, body, @csp}
       :error -> not_found()
     end
+  end
+
+  defp meter(snapshot, n, unit, site) do
+    case MeterPage.render(snapshot, n, unit, site.token) do
+      {:ok, body} -> {:ok, @html, body, @script_csp}
+      :error -> not_found()
+    end
+  end
+
+  defp watch(snapshot, n, unit, site) do
+    with {:ok, e, m} <- MeterPage.find(snapshot, n, unit),
+         {:ok, id} <- Viewer.watch(site.viewer, site.pollers, {e.host, e.port}, {unit, m.profile}) do
+      {:ok, @plain, id, @csp}
+    else
+      :error -> not_found()
+      {:error, reason} -> {:error, 409, MeterPage.refused(reason), []}
+    end
+  end
+
+  defp look(site, id) do
+    answering(fn ->
+      case Viewer.look(site.viewer, site.pollers, id) do
+        {:ok, look} ->
+          {:ok, ~c"application/json", look |> MeterPage.look() |> JSON.encode!(), @csp}
+
+        :error ->
+          not_found()
+      end
+    end)
+  end
+
+  defp stop(site, id) do
+    answering(fn ->
+      case Viewer.stop(site.viewer, site.pollers, id) do
+        :ok -> {:ok, @plain, "Stopped.\n", @csp}
+        :error -> not_found()
+      end
+    end)
   end
 
   defp not_found,
@@ -145,21 +253,22 @@ defmodule Alavi.Status.Web do
        "Not found: the summary is at /, endpoint n's page at /endpoint/<n>, " <>
          "and the data at /status.json\n", []}
 
-  # The status may be restarting; the request is answered either way.
-  defp snapshot(read) do
-    {:ok, read.()}
+  defp shown(site, render), do: answering(fn -> site.status |> Status.read() |> render.() end)
+
+  # The status or the viewer may be restarting; the request is answered either way.
+  defp answering(answer) do
+    answer.()
   catch
     :exit, _reason ->
       {:error, 503, "The collector's status is not answering; try again shortly.\n", []}
   end
 
-  defp answer(method, code, type, body, extra \\ []) do
+  defp answer(method, code, type, body, extra) do
     head = [
       content_type: type,
       content_length: Integer.to_charlist(byte_size(body)),
       cache_control: ~c"no-store",
       "x-content-type-options": ~c"nosniff",
-      "content-security-policy": @csp,
       "referrer-policy": ~c"no-referrer"
     ]
 

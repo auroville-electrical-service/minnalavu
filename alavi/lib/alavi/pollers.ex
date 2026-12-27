@@ -209,9 +209,16 @@ defmodule Alavi.Pollers do
           :ok | {:error, :unknown_endpoint | :polled_by_other_system | :restarting | :poller_down}
   def unwatch(pollers, endpoint, ref), do: on(pollers, endpoint, &Poller.unwatch(&1, ref))
 
-  defp on(pollers, {host, port}, call) do
+  defp on(pollers, endpoint, call) do
+    with {:ok, pid} <- poller(pollers, endpoint), do: called(pid, call)
+  end
+
+  @doc "The poller of the endpoint at `host` and `port`, as it runs now."
+  @spec poller(Supervisor.supervisor(), {String.t(), :inet.port_number()}) ::
+          {:ok, pid()} | {:error, :unknown_endpoint | :polled_by_other_system | :restarting}
+  def poller(pollers, {host, port}) do
     case List.keyfind(pollers(pollers), {Poller, host, port}, 0) do
-      {_id, pid} when is_pid(pid) -> called(pid, call)
+      {_id, pid} when is_pid(pid) -> {:ok, pid}
       {_id, :undefined} -> {:error, :polled_by_other_system}
       {_id, :restarting} -> {:error, :restarting}
       nil -> {:error, :unknown_endpoint}
