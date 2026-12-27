@@ -67,6 +67,10 @@ defmodule Simulator do
           :ok
   def name(sim, unit_id, name, value), do: GenServer.call(sim, {:name, unit_id, name, value})
 
+  @doc "Set a live value, setup register or the power unit of the meter at `unit_id`. See `Simulator.Meter.live/3`."
+  @spec live(GenServer.server(), 1..247, String.t(), Decimal.t() | :nan | 0..0xFFFF) :: :ok
+  def live(sim, unit_id, key, value), do: GenServer.call(sim, {:live, unit_id, key, value})
+
   # contract: test/simulator_test.exs "select/4"
   @doc """
   Set a selector of the meter at `unit_id`, by PDU address, as another client

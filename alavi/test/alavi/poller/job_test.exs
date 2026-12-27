@@ -4,6 +4,7 @@ defmodule Alavi.Poller.JobTest do
   import Alavi.PollerCase
 
   alias Alavi.Copy.Run
+  alias Alavi.Live.{Maps, Watch}
   alias Alavi.Poller.Job
 
   defp meters do
@@ -22,6 +23,21 @@ defmodule Alavi.Poller.JobTest do
       assert Job.next(job) == {:probe, 4}
       assert job |> Job.probed() |> Job.next() == {:probe, 9}
       assert job |> Job.probed() |> Job.probed() |> Job.next() == :done
+    end
+  end
+
+  describe "watch/2" do
+    test "steps its watch from its time on, until the watch has ended" do
+      {:ok, live} = Maps.fetch("elite_440")
+      limits = %{every_ms: 1_000, keep_ms: 5_000, limit_ms: 60_000}
+      watch = Watch.new(self(), hd(meters()), live, limits, 0)
+      job = Job.watch(watch, 50)
+
+      assert %Job{kind: :watch, meters: [], events: [], down: nil} = job
+      refute Job.ready?(job, 49)
+      assert Job.ready?(job, 50)
+      assert Job.next(job) == {:watch, watch}
+      assert Job.next(Job.watch(%{watch | phase: {:ended, :stopped}}, 50)) == :done
     end
   end
 

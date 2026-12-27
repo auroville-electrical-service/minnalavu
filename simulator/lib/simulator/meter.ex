@@ -31,6 +31,10 @@ defmodule Simulator.Meter do
   real meters do. On the 500 the load survey shows the new day or parameter
   only 100 ms after the write; until then it shows the previous selection's.
 
+  `live` overrides what the live values, setup registers and power unit
+  setting read (`live/3`). A new meter's are invented, one value per unit,
+  so they are not consistent with each other or with its energy.
+
   `clock` is the meter's own clock: the host's (UTC, read as the meter's
   local time) plus `offset_s`, gaining `drift_ppm` millionths from the host
   time the meter was anchored at, which `Simulator` does when it starts.
@@ -51,7 +55,7 @@ defmodule Simulator.Meter do
   holds is not modelled.
   """
 
-  import Bitwise, only: [&&&: 2]
+  import Bitwise, only: [&&&: 2, |||: 2]
 
   alias Simulator.{Encode, Profile, Stores}
 
@@ -66,6 +70,7 @@ defmodule Simulator.Meter do
     firmware: %{},
     selectors: %{},
     settling: %{},
+    live: %{},
     clock: %{offset_s: 0, drift_ppm: 0, anchor_ms: 0, zone_s: 0}
   ]
 
@@ -80,6 +85,7 @@ defmodule Simulator.Meter do
           selectors: %{optional(0..0xFFFF) => 0..0xFFFF},
           settling: %{optional(0..0xFFFF) => {shown :: 0..0xFFFF, until_ms :: integer()}},
           stores: Stores.t() | nil,
+          live: %{optional(String.t()) => Decimal.t() | :nan | 0..0xFFFF},
           clock: %{
             offset_s: integer(),
             drift_ppm: integer(),
@@ -95,6 +101,21 @@ defmodule Simulator.Meter do
     firmware_1: "SIM-F1",
     firmware_2: "SIM-F2",
     modbus_version: "0100"
+  }
+
+  @live %{
+    "V" => "240",
+    "A" => "5",
+    "kW" => "3.5",
+    "kvar" => "0.5",
+    "kVA" => "3.6",
+    "1" => "0.97",
+    "Hz" => "50",
+    "%" => "1.5",
+    "deg" => "120",
+    "degC" => "30",
+    "rpm" => "0",
+    nil => "1"
   }
 
   # Selector PDU addresses (register number − 40001), source IDs elite_440-a
@@ -335,6 +356,23 @@ defmodule Simulator.Meter do
   def name(%__MODULE__{firmware: firmware} = meter, name, value) when is_map_key(@names, name),
     do: %{meter | firmware: Map.put(firmware, name, value)}
 
+  # contract: test/simulator/meter_test.exs "live/3"
+  @doc """
+  Set a live value or setup register by its key (`:nan` where the meter has
+  no such quantity), or the setting `"power_unit"` to a code.
+  """
+  @spec live(t(), String.t(), Decimal.t() | :nan | 0..0xFFFF) :: t()
+  def live(%__MODULE__{live: live} = meter, "power_unit", code) when is_integer(code),
+    do: %{meter | live: Map.put(live, "power_unit", code)}
+
+  def live(
+        %__MODULE__{live: live, profile: %Profile{live: %{registers: known}}} = meter,
+        key,
+        value
+      )
+      when is_map_key(known, key),
+      do: %{meter | live: Map.put(live, key, value)}
+
   # contract: test/simulator/meter_test.exs "read/5"
   @doc """
   The words at `count` consecutive addresses at host time `host_ms`, or
@@ -364,11 +402,40 @@ defmodule Simulator.Meter do
     |> Map.merge(stores_bank(meter, table, host_ms))
     |> Map.merge(registers)
     |> Map.merge(identity_bank(meter, table))
+    |> Map.merge(live_bank(meter, table))
+    |> with_power_unit(meter, table)
     |> Map.merge(firmware_bank(meter, table))
     |> Map.merge(selector_bank(meter, table))
     |> Map.merge(clock_set_bank(meter, table, host_ms))
     |> Map.drop(absent(meter, table))
   end
+
+  defp live_bank(%__MODULE__{profile: %Profile{live: %{registers: registers}}} = meter, table) do
+    for {key, %{spec: %{table: ^table} = spec, unit: unit}} <- registers,
+        value = Map.get_lazy(meter.live, key, fn -> Decimal.new(@live[unit]) end),
+        {word, offset} <- Enum.with_index(Encode.words(spec, value)),
+        into: %{},
+        do: {spec.address + offset, word}
+  end
+
+  defp live_bank(_meter, _table), do: %{}
+
+  # On the 440 the power unit is the low byte of the word whose high byte is
+  # the energy unit.
+  defp with_power_unit(
+         bank,
+         %__MODULE__{profile: %Profile{live: %{power_unit: unit}}, live: live},
+         :holding
+       ) do
+    code = Map.get(live, "power_unit", unit.value)
+
+    case unit.part do
+      :word -> Map.put(bank, unit.address, code)
+      :low_byte -> Map.update(bank, unit.address, code, &((&1 &&& 0xFF00) ||| code))
+    end
+  end
+
+  defp with_power_unit(bank, _meter, _table), do: bank
 
   defp block_bank(%__MODULE__{profile: %Profile{name: name}}, :holding),
     do: for(block <- Map.get(@blocks, name, []), address <- block, into: %{}, do: {address, 0})

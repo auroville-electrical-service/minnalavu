@@ -16,6 +16,7 @@
   "setup": [
     {
       "key": "wiring",
+      "table": "holding",
       "address": 40,
       "type": "u16",
       "names": {
@@ -28,6 +29,7 @@
     },
     {
       "key": "primary_voltage",
+      "table": "holding",
       "address": 41,
       "type": "u32",
       "word_order": "high_first",
@@ -37,6 +39,7 @@
     },
     {
       "key": "primary_current",
+      "table": "holding",
       "address": 43,
       "type": "u16",
       "unit": "A",
@@ -45,6 +48,7 @@
     },
     {
       "key": "secondary_voltage",
+      "table": "holding",
       "address": 44,
       "type": "u16",
       "unit": "V",
@@ -53,6 +57,7 @@
     },
     {
       "key": "secondary_current",
+      "table": "holding",
       "address": 45,
       "type": "u16",
       "unit": "A",

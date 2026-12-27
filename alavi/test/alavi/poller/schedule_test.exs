@@ -3,6 +3,7 @@ defmodule Alavi.Poller.ScheduleTest do
 
   import Alavi.PollerCase
 
+  alias Alavi.Live.{Maps, Watch}
   alias Alavi.Poller.{Job, Schedule}
 
   # Units 1 and 2 every 60 s, unit 3 every 10 s.
@@ -103,6 +104,42 @@ defmodule Alavi.Poller.ScheduleTest do
 
       assert {:start, %Job{kind: :poll_round, meters: [^m3]}} =
                Schedule.next([], at(60_000), due, ms)
+    end
+  end
+
+  describe "next/4, with a watch" do
+    defp watch(not_before) do
+      {:ok, live} = Maps.fetch("elite_440")
+      limits = %{every_ms: 1_000, keep_ms: 5_000, limit_ms: 60_000}
+      self() |> Watch.new(hd(meters()), live, limits, 0) |> Job.watch(not_before)
+    end
+
+    test "a restore, a read on demand and a round come before it, a probe and a copy after" do
+      [m1 | _] = ms = meters()
+      due = ran(%{1 => 0, 2 => 0, 3 => 0})
+      {:ok, read} = Job.read_on_demand(ms, [3], 0, {self(), make_ref()})
+
+      for first <- [Job.restore(0, :backoff), read, Job.poll_round([m1], 0)] do
+        w = watch(0)
+        assert Schedule.next([w, first], at(5), due, ms) == {:step, first, [w]}
+      end
+
+      for later <- [Job.probe([9], 0), Job.copy(ms, [], 0)] do
+        w = watch(0)
+        assert Schedule.next([later, w], at(5), due, ms) == {:step, w, [later]}
+      end
+    end
+
+    test "a round due starts before its next step" do
+      w = watch(0)
+      due = ran(%{1 => 0, 2 => 0, 3 => 0})
+
+      assert {:start, %Job{kind: :poll_round}} = Schedule.next([w], at(10_000), due, meters())
+    end
+
+    test "between its steps nothing runs, and its next one is waited for" do
+      assert Schedule.next([watch(1_000)], at(400), ran(%{1 => 0, 2 => 0, 3 => 0}), meters()) ==
+               {:wait, 600}
     end
   end
 

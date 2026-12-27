@@ -257,7 +257,7 @@ defmodule Alavi.PollerTest do
                {"elite_440", :product_code,
                 {:ok, [17_740, 18_772, 17_716, 13_360, 11_572, 13_365]}},
                {"elite_440", :serial, {:ok, [21_321, 19_757, 12_544, 0]}},
-               {"elite_440", :energy_unit, {:ok, [256]}},
+               {"elite_440", :energy_unit, {:ok, [257]}},
                {"elite_500", :product_code, {:error, {:exception, 2}}},
                {"elite_500", :serial, {:error, {:exception, 2}}},
                {"elite_500", :energy_unit, {:error, {:exception, 2}}}

@@ -54,7 +54,8 @@ What the collector and the server share. Nothing else is shared between them.
   units given only when `power_unit` reads its `expect`; with `absent_ok`, a
   meter that lacks the setting uses them too. Unit `1` is a bare ratio, `%`
   a percentage, `rpm` turns a minute, and `deg` and `degC` are degrees of angle
-  and Celsius. A register that reads as NaN has no value.
+  and Celsius. A register that reads as NaN has no value. The collector takes
+  these maps in when it compiles, so a host needs no copy of them.
 - `latency/buckets.v*.json`: the bounds of the request latency histogram's
   buckets, upper bounds in milliseconds, one file per version. A version never
   changes once a batch cites it; a change is a new version in a new file, and

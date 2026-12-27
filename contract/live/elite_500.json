@@ -16,6 +16,7 @@
   "setup": [
     {
       "key": "wiring",
+      "table": "holding",
       "address": 1799,
       "type": "u32",
       "word_order": "high_first",
@@ -34,6 +35,7 @@
     },
     {
       "key": "primary_voltage",
+      "table": "holding",
       "address": 1801,
       "type": "f32",
       "word_order": "low_first",
@@ -43,6 +45,7 @@
     },
     {
       "key": "primary_current",
+      "table": "holding",
       "address": 1803,
       "type": "f32",
       "word_order": "low_first",
@@ -52,6 +55,7 @@
     },
     {
       "key": "secondary_voltage",
+      "table": "holding",
       "address": 1805,
       "type": "f32",
       "word_order": "low_first",
@@ -61,6 +65,7 @@
     },
     {
       "key": "secondary_current",
+      "table": "holding",
       "address": 1807,
       "type": "f32",
       "word_order": "low_first",

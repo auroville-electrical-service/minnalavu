@@ -10,19 +10,23 @@ defmodule Alavi.Pollers do
   `connect_spacing_ms` apart, 200 ms unless given: with all 79 of a site's
   gateways connected at once, three that answer one at a time timed out
   (2026-11-22). An endpoint with units to probe probes them again every
-  `probe_every_ms`, a day unless given.
+  `probe_every_ms`, a day unless given. A watch reads its meter once a
+  second, and ends after 5 s without being kept, or 10 min, unless `watch`
+  gives other limits.
   """
 
   use Supervisor
 
   alias Alavi.{Config, ConfigKeeper, Poller, Sink}
   alias Alavi.Copy.Fill
+  alias Alavi.Live.Watch
   alias Alavi.Poller.RawLog
   alias Alavi.Pollers.Applier
 
   @recheck_ms 60_000
   @connect_spacing_ms 200
   @probe_every_ms 86_400_000
+  @watch %{every_ms: 1_000, keep_ms: 5_000, limit_ms: 600_000}
 
   @type option ::
           {:config, Config.t() | {:keeper, GenServer.server()}}
@@ -35,6 +39,7 @@ defmodule Alavi.Pollers do
           | {:recheck_ms, pos_integer()}
           | {:connect_spacing_ms, non_neg_integer()}
           | {:probe_every_ms, pos_integer()}
+          | {:watch, Watch.limits()}
           | {:name, atom()}
 
   # contract: test/alavi/poller_test.exs "Pollers.start_link/1"
@@ -52,6 +57,7 @@ defmodule Alavi.Pollers do
       {:uplink, Keyword.get(opts, :uplink, :none)},
       {:recheck_ms, Keyword.get(opts, :recheck_ms, @recheck_ms)},
       {:probe_every_ms, Keyword.get(opts, :probe_every_ms, @probe_every_ms)},
+      {:watch, Keyword.get(opts, :watch, @watch)},
       {:connect_spacing_ms, Keyword.get(opts, :connect_spacing_ms, @connect_spacing_ms)} | shared
     ]
 
@@ -180,6 +186,28 @@ defmodule Alavi.Pollers do
              | :not_copied
              | :retiring}
   def fill(pollers, endpoint, %Fill{} = fill), do: on(pollers, endpoint, &Poller.fill(&1, fill))
+
+  # contract: test/alavi/live/watch_test.exs "Pollers.watch/4"
+  @doc "`Alavi.Poller.watch/3` on the poller of the endpoint at `host` and `port`, as `read_now/4` finds it."
+  @spec watch(Supervisor.supervisor(), {String.t(), :inet.port_number()}, 1..247, pid()) ::
+          {:ok, reference()}
+          | {:error,
+             :unknown_endpoint
+             | :polled_by_other_system
+             | :restarting
+             | :poller_down
+             | Poller.watch_refusal()}
+  def watch(pollers, endpoint, unit, to), do: on(pollers, endpoint, &Poller.watch(&1, unit, to))
+
+  @doc "`Alavi.Poller.keep_watch/2` on the poller of the endpoint at `host` and `port`."
+  @spec keep_watch(Supervisor.supervisor(), {String.t(), :inet.port_number()}, reference()) ::
+          :ok | {:error, :unknown_endpoint | :polled_by_other_system | :restarting | :poller_down}
+  def keep_watch(pollers, endpoint, ref), do: on(pollers, endpoint, &Poller.keep_watch(&1, ref))
+
+  @doc "`Alavi.Poller.unwatch/2` on the poller of the endpoint at `host` and `port`."
+  @spec unwatch(Supervisor.supervisor(), {String.t(), :inet.port_number()}, reference()) ::
+          :ok | {:error, :unknown_endpoint | :polled_by_other_system | :restarting | :poller_down}
+  def unwatch(pollers, endpoint, ref), do: on(pollers, endpoint, &Poller.unwatch(&1, ref))
 
   defp on(pollers, {host, port}, call) do
     case List.keyfind(pollers(pollers), {Poller, host, port}, 0) do

@@ -133,6 +133,36 @@ defmodule Alavi.CopyTest do
 
   defp copied(ctx, serial), do: Progress.load(Path.join(ctx.tmp_dir, "copied"), serial)
 
+  describe "a watch" do
+    test "is refused while a copy runs", ctx do
+      {_agent, clock} = clock!()
+
+      {_sim, %{host: host, port: port}} =
+        start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
+
+      assert_receive {:pollers, pollers}
+      {:partial, _events} = night!(stop_after: 1)
+      assert Pollers.watch(pollers, {host, port}, 1, self()) == {:error, :copying}
+    end
+
+    test "ends when the night's copy begins, which then runs whole", ctx do
+      {agent, clock} = clock!()
+      move!(agent, DateTime.add(@night, -3600))
+
+      {_sim, %{host: host, port: port}} =
+        start!(ctx, [meter_440(days: 1)], [meter(1, "elite_440")], clock, recheck_ms: 20)
+
+      assert_receive {:pollers, pollers}
+      assert {:ok, ref} = Pollers.watch(pollers, {host, port}, 1, self())
+      assert_receive {:alavi_watch, ^ref, {:sample, _}}, 2_000
+      move!(agent, @night)
+      assert_receive {:alavi_watch, ^ref, {:ended, :copying}}, 5_000
+      assert {:done, events} = night!()
+      assert stored(events, :history) != []
+      refute_received {:alavi_watch, ^ref, _}
+    end
+  end
+
   describe "copy" do
     test "an Elite 440: every history and its snapshot, oldest first, then every load-survey day; " <>
            "its clock beside ours, and its selectors put back",

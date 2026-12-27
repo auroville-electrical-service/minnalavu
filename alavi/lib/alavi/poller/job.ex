@@ -17,6 +17,10 @@ defmodule Alavi.Poller.Job do
   A probe (`probe/2`) is one step per unit it probes: every loaded
   profile's identity reads at that unit.
 
+  A watch (`watch/2`) is an operator's live view of one meter
+  (`Alavi.Live.Watch`), a step per second until it is over; `not_before`
+  holds back each next one.
+
   A restore (`restore/2`) is one step, putting back the selectors a session
   saved (`Alavi.Selectors.Session.restore/3`); while it waits to be retried,
   `not_before` holds it back, and `held` says whether for a connection or
@@ -27,6 +31,7 @@ defmodule Alavi.Poller.Job do
 
   alias Alavi.Config.Meter
   alias Alavi.Copy.{Fill, Run}
+  alias Alavi.Live.Watch
   alias Alavi.{MissedRead, Reading}
   alias Alavi.Profile.Identity
 
@@ -44,11 +49,12 @@ defmodule Alavi.Poller.Job do
     :held,
     :copy,
     :unreached,
-    :probe_left
+    :probe_left,
+    :watch
   ]
   defstruct @enforce_keys
 
-  @type kind :: :poll_round | :read_on_demand | :restore | :copy | :probe
+  @type kind :: :poll_round | :read_on_demand | :restore | :copy | :probe | :watch
   @type held :: :connection | :backoff
   @typedoc "Who asked for a read on demand, and the reference they are told it by."
   @type requester :: {pid(), reference()}
@@ -59,7 +65,11 @@ defmodule Alavi.Poller.Job do
   """
   @type identified :: {Meter.t(), Identity.observed(), term()}
   @type step ::
-          {:meter, Meter.t()} | {:names, identified()} | {:copy, Run.t()} | {:probe, 1..247}
+          {:meter, Meter.t()}
+          | {:names, identified()}
+          | {:copy, Run.t()}
+          | {:probe, 1..247}
+          | {:watch, Watch.t()}
 
   @type t :: %__MODULE__{
           kind: kind(),
@@ -75,7 +85,8 @@ defmodule Alavi.Poller.Job do
           held: held() | nil,
           copy: Run.t() | nil,
           unreached: [1..247],
-          probe_left: [1..247]
+          probe_left: [1..247],
+          watch: Watch.t() | nil
         }
 
   @doc "A round over `meters`, started at `started` (monotonic milliseconds)."
@@ -95,7 +106,8 @@ defmodule Alavi.Poller.Job do
       held: nil,
       copy: nil,
       unreached: [],
-      probe_left: []
+      probe_left: [],
+      watch: nil
     }
   end
 
@@ -122,6 +134,12 @@ defmodule Alavi.Poller.Job do
   @spec probed(t()) :: t()
   def probed(%__MODULE__{kind: :probe, probe_left: [_ | rest]} = job),
     do: %{job | probe_left: rest}
+
+  # contract: test/alavi/poller/job_test.exs "watch/2"
+  @doc "A watch, its next step not before `not_before` (monotonic milliseconds)."
+  @spec watch(Watch.t(), integer()) :: t()
+  def watch(%Watch{} = watch, not_before),
+    do: %{poll_round([], not_before) | kind: :watch, watch: watch, not_before: not_before}
 
   # contract: test/alavi/poller/job_test.exs "restore/2"
   @doc "A restore of an endpoint's owed selectors, not run before `not_before` (monotonic milliseconds)."
@@ -165,6 +183,8 @@ defmodule Alavi.Poller.Job do
     do: if(Run.done?(run), do: :done, else: {:copy, run})
 
   def next(%__MODULE__{kind: :probe, probe_left: [unit | _]}), do: {:probe, unit}
+  def next(%__MODULE__{kind: :watch, watch: %Watch{phase: {:ended, _why}}}), do: :done
+  def next(%__MODULE__{kind: :watch, watch: watch}), do: {:watch, watch}
   def next(%__MODULE__{meters_left: [meter | _]}), do: {:meter, meter}
   def next(%__MODULE__{names_left: [identified | _]}), do: {:names, identified}
   def next(%__MODULE__{}), do: :done

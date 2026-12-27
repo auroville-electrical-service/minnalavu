@@ -42,7 +42,7 @@ defmodule Simulator.MeterTest do
       assert {:ok, block} = Meter.read(meter, :holding, 0, 36, @at)
       assert text(Enum.slice(block, 0, 4)) == "SIM-1"
       assert text(Enum.slice(block, 19, 6)) == "ELITE440-445"
-      assert Enum.at(block, 35) == 0x0100
+      assert Enum.at(block, 35) == 0x0101
       assert :unmapped = Meter.read(meter, :holding, 0, 37, @at)
     end
 
@@ -82,6 +82,39 @@ defmodule Simulator.MeterTest do
 
       assert :unmapped =
                meter |> Meter.name(:software, :absent) |> Meter.read(:holding, 2007, 4, @at)
+    end
+  end
+
+  describe "live/3" do
+    # Words written out by hand: 240.0 is 0x43700000, low word first.
+    test "a new meter answers its live block in one request, with its clock inside it" do
+      meter = Meter.new(1, Profile.load!("elite_440"))
+      assert {:ok, block} = Meter.read(meter, :holding, 99, 96, @at)
+      assert Enum.take(block, 2) == [0x0000, 0x4370]
+      assert {:ok, clock} = Meter.read(meter, :holding, 173, 2, @at)
+      assert Enum.slice(block, 74, 2) == clock
+      refute clock == [0, 0]
+
+      assert {:ok, _} =
+               Meter.read(Meter.new(3, Profile.load!("elite_500")), :holding, 71, 122, @at)
+    end
+
+    test "a value is set by its key, and :nan reads as a NaN" do
+      meter =
+        Meter.new(1, Profile.load!("elite_440"))
+        |> Meter.live("voltage_l1", Decimal.new("231.5"))
+        |> Meter.live("voltage_l2", :nan)
+        |> Meter.live("wiring", Decimal.new(3))
+
+      assert {:ok, [0x8000, 0x4367, 0x0000, 0x7FC0]} = Meter.read(meter, :holding, 99, 4, @at)
+      assert {:ok, [3]} = Meter.read(meter, :holding, 40, 1, @at)
+    end
+
+    test "the power unit is the low byte beside a 440's energy unit, and a 500's own word" do
+      m440 = Meter.new(1, Profile.load!("elite_440")) |> Meter.live("power_unit", 2)
+      assert {:ok, [0x0102]} = Meter.read(m440, :holding, 35, 1, @at)
+      m500 = Meter.new(3, Profile.load!("elite_500")) |> Meter.live("power_unit", 1)
+      assert {:ok, [3, 1]} = Meter.read(m500, :holding, 1957, 2, @at)
     end
   end
 

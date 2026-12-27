@@ -3,17 +3,18 @@ defmodule Simulator.Encode do
   A value to the register words a meter would hold, in address order.
 
   Integer types store value × 10^decimals, which must come out whole (else it
-  raises); float types store the nearest float.
+  raises); float types store the nearest float, and `:nan` as a quiet NaN.
   """
 
   # contract: test/simulator/encode_test.exs "words/2"
-  @spec words(map(), Decimal.t()) :: [0..0xFFFF]
+  @spec words(map(), Decimal.t() | :nan) :: [0..0xFFFF]
   def words(%{type: type, word_order: order, decimals: decimals}, value) do
     binary = encode(type, value, decimals)
     words = for <<word::16 <- binary>>, do: word
     if order == :low_first, do: Enum.reverse(words), else: words
   end
 
+  defp encode(:f32, :nan, _decimals), do: <<0x7FC00000::32>>
   defp encode(:f32, value, _decimals), do: <<Decimal.to_float(value)::float-32>>
   defp encode(:f64, value, _decimals), do: <<Decimal.to_float(value)::float-64>>
   defp encode(type, value, decimals), do: integer(type, scaled(value, decimals))

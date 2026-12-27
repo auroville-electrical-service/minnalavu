@@ -56,6 +56,14 @@ defmodule Alavi.Poller do
   recorded to the sink as `Alavi.ProbeRead`s; a failure that ends a meter's
   reads ends that profile's, not the unit's.
 
+  A watch (`watch/3`) shows an operator one meter's live values, about once a
+  second, ranked below rounds and reads on demand. Its samples go to the
+  process that asked and nowhere else: nothing to the sink, and its requests
+  are not in the latency counts, which are sent. Each of its requests is made
+  once, for the next is a second away. It never runs beside a copy: a night's copy
+  ends it, and one under way refuses it, so that no operator's request can
+  cost a copy its connection, and with it an open selector session.
+
   A poller retired (`retire/2`) starts no more rounds, and stops once the job
   under way and the reads on demand already queued are done: at a round
   boundary, never mid-round, and so never inside a selector session, which
@@ -93,6 +101,7 @@ defmodule Alavi.Poller do
 
   alias Alavi.Config.{CopyWindow, Endpoint, Meter}
   alias Alavi.Copy.{Copier, Fill, Run}
+  alias Alavi.Live.{Maps, Watch}
   alias Alavi.Modbus.Client
   alias Alavi.Poller.{Job, Latency, Names, Policy, RawLog, Schedule}
   alias Alavi.Profile.{Firmware, Identity, Register}
@@ -122,6 +131,14 @@ defmodule Alavi.Poller do
           | {:first_connect_ms, non_neg_integer()}
           | {:connect_spacing_ms, non_neg_integer()}
           | {:probe_every_ms, pos_integer()}
+          | {:watch, Watch.limits()}
+
+  @type watch_refusal ::
+          {:unknown_units, [term()]}
+          | :no_live_map
+          | {:watching, unit_id :: 1..247}
+          | :copying
+          | :retiring
 
   # contract: test/alavi/poller_test.exs "start_link/1"
   # contract: test/alavi/poller/slots_test.exs "start_link/1"
@@ -146,6 +163,26 @@ defmodule Alavi.Poller do
           | {:error, :no_units | {:unknown_units, [term()]} | :busy | :retiring}
   def read_now(server, units, request_id \\ nil),
     do: GenServer.call(server, {:read_now, units, request_id}, :infinity)
+
+  # contract: test/alavi/live/watch_test.exs "Poller.watch/3"
+  @doc """
+  Watch the meter at `unit`: `to` is sent `{:alavi_watch, ref, event}` for
+  each sample and each miss (`Alavi.Live.Watch`), and `{:ended, why}` last,
+  once, unless the poller crashes. It ends when it is not kept
+  (`keep_watch/2`), stopped (`unwatch/2`) or at its time limit. An endpoint
+  has one watch at a time. The reply waits for the step under way.
+  """
+  @spec watch(GenServer.server(), 1..247, pid()) ::
+          {:ok, reference()} | {:error, watch_refusal()}
+  def watch(server, unit, to), do: GenServer.call(server, {:watch, unit, to}, :infinity)
+
+  @doc "Someone is still looking: the watch goes on. One that is over is left so."
+  @spec keep_watch(GenServer.server(), reference()) :: :ok
+  def keep_watch(server, ref), do: GenServer.cast(server, {:keep_watch, ref})
+
+  @doc "End the watch, if it is not over."
+  @spec unwatch(GenServer.server(), reference()) :: :ok
+  def unwatch(server, ref), do: GenServer.cast(server, {:unwatch, ref})
 
   # contract: test/alavi/copy_test.exs "fill"
   @doc """
@@ -204,9 +241,9 @@ defmodule Alavi.Poller do
     raw_log = RawLog.new("#{endpoint.host}:#{endpoint.port}", Keyword.fetch!(opts, :raw_log))
     feeds = {sink, Keyword.fetch!(opts, :status), Keyword.fetch!(opts, :uplink)}
     local = {raw_log, Keyword.fetch!(opts, :selectors_dir), Keyword.fetch!(opts, :copy_window)}
-    probe_every_ms = Keyword.fetch!(opts, :probe_every_ms)
+    extras = {Keyword.fetch!(opts, :probe_every_ms), Keyword.fetch!(opts, :watch)}
     timing = {clock, Keyword.fetch!(opts, :recheck_ms), Keyword.get(opts, :first_connect_ms, 0)}
-    start(endpoint, feeds, timing, local, probe_every_ms)
+    start(endpoint, feeds, timing, local, extras)
   end
 
   @impl true
@@ -238,12 +275,46 @@ defmodule Alavi.Poller do
   def handle_call({:fill, fill}, _from, state),
     do: {:reply, :ok, %{state | fills: Map.put_new(state.fills, fill.id, fill)}}
 
+  def handle_call({:watch, _unit, _to}, _from, %{retiring: why} = state) when why != nil,
+    do: {:reply, {:error, :retiring}, state}
+
+  def handle_call({:watch, unit, to}, _from, state) do
+    state = watch_over(state)
+
+    with {:ok, meter} <- metered(state.endpoint.meters, unit),
+         {:ok, live} <- Maps.fetch(meter.profile.name),
+         :ok <- unwatched(state.queue) do
+      watch = Watch.new(to, meter, live, state.watch_limits, now())
+      Logger.info("alavi poller #{label(state)} unit #{unit}: a watch began")
+      queued(%{state | queue: state.queue ++ [Job.watch(watch, now())]}, watch.ref)
+    else
+      {:error, _reason} = error -> {:reply, error, state}
+    end
+  end
+
   def handle_call(:serials, _from, state), do: {:reply, state.serials, state}
 
   def handle_call(:record_latency, _from, state), do: {:reply, record_days(state), state}
 
   @impl true
+  def handle_cast({:keep_watch, ref}, state) do
+    queue =
+      Enum.map(state.queue, fn
+        %Job{kind: :watch, watch: %Watch{ref: ^ref} = watch} = job ->
+          %{job | watch: Watch.keep(watch, now())}
+
+        job ->
+          job
+      end)
+
+    {:noreply, %{state | queue: queue}}
+  end
+
+  def handle_cast({:unwatch, ref}, state),
+    do: {:noreply, end_watch(state, fn watch -> if watch.ref == ref, do: :stopped end)}
+
   def handle_cast({:retire, why}, state) do
+    state = end_watch(state, fn _watch -> :retiring end)
     state = %{state | retiring: why, queue: Schedule.retired(state.queue)}
 
     cond do
@@ -265,9 +336,9 @@ defmodule Alavi.Poller do
   # behind (`inet:stop_timer/1` flushes it with `after 0`); it means nothing here.
   def handle_info({:timeout, _timer, :inet}, state), do: {:noreply, state}
 
-  defp start(%Endpoint{polled_by_other_system: true}, _feeds, _clock, _logs, _probe), do: :ignore
+  defp start(%Endpoint{polled_by_other_system: true}, _feeds, _clock, _logs, _extras), do: :ignore
 
-  defp start(endpoint, {sink, status, uplink}, timing, local, probe_every_ms) do
+  defp start(endpoint, {sink, status, uplink}, timing, local, {probe_every_ms, watch_limits}) do
     {clock, recheck_ms, first_connect_ms} = timing
     {raw_log, selectors_dir, copy_window} = local
     now = now()
@@ -298,6 +369,7 @@ defmodule Alavi.Poller do
         Map.new(Enum.map(endpoint.meters, & &1.unit_id) ++ endpoint.probe, &{&1, Latency.new()}),
       probe_at: nil,
       probe_every_ms: probe_every_ms,
+      watch_limits: watch_limits,
       today: nil,
       started: clock.(),
       serials: %{},
@@ -368,7 +440,7 @@ defmodule Alavi.Poller do
     do: "not polled while the collector stops, any owed restore left for its next start"
 
   defp act(state) do
-    state = state |> copy_due() |> probe_due()
+    state = state |> watch_over() |> copy_due() |> probe_due()
 
     case decide(state) do
       {:step, job, rest} -> run(job, %{state | queue: rest})
@@ -402,6 +474,46 @@ defmodule Alavi.Poller do
 
   defp decide(state), do: Schedule.next(state.queue, clocks(state), %{}, [])
 
+  defp metered(meters, unit) do
+    case Enum.find(meters, &(&1.unit_id == unit)) do
+      nil -> {:error, {:unknown_units, [unit]}}
+      meter -> {:ok, meter}
+    end
+  end
+
+  defp unwatched(queue) do
+    Enum.find_value(queue, :ok, fn
+      %Job{kind: :watch, watch: watch} -> {:error, {:watching, watch.meter.unit_id}}
+      %Job{kind: :copy} -> {:error, :copying}
+      _job -> nil
+    end)
+  end
+
+  defp watch_over(state) do
+    now = now()
+    end_watch(state, &Watch.over(&1, now))
+  end
+
+  # Between steps the watch, if any, is in the queue; `why` gives its reason to
+  # end, or nil.
+  defp end_watch(state, why) do
+    {ended, queue} =
+      Enum.split_with(state.queue, &(&1.kind == :watch and why.(&1.watch) != nil))
+
+    Enum.each(ended, &watch_ended(state, &1.watch, why.(&1.watch)))
+    %{state | queue: queue}
+  end
+
+  defp watch_ended(state, watch, why) do
+    Logger.info(
+      "alavi poller #{label(state)} unit #{watch.meter.unit_id}: the watch ended: #{inspect(why)}"
+    )
+
+    tell(watch, {:ended, why})
+  end
+
+  defp tell(%Watch{to: to, ref: ref}, event), do: send(to, {:alavi_watch, ref, event})
+
   # A copy is queued once a night, when the window has opened since the last
   # one ended, unless one is queued, a restore is owed or the poller retiring;
   # and again, for the meters an unreached endpoint left, once their retry is due.
@@ -430,6 +542,7 @@ defmodule Alavi.Poller do
     now = state.clock.()
     fills = Map.reject(state.fills, fn {_id, fill} -> Fill.expired?(fill, now) end)
     copy = Job.copy(meters, Map.values(fills), now())
+    state = end_watch(state, fn _watch -> :copying end)
     %{state | fills: fills, queue: state.queue ++ [copy], copy_retry: nil}
   end
 
@@ -551,6 +664,28 @@ defmodule Alavi.Poller do
     %{state | job: Job.copied(state.job, run)}
   end
 
+  defp step({:watch, watch}, state) do
+    began = now()
+    {watch, event, state} = Watch.step(watch, state, watch_io(state))
+    if event != nil, do: tell(watch, event)
+    %{state | job: Job.watch(watch, watch_due(state, Watch.due(watch, event, began, now())))}
+  end
+
+  # With no connection, not before the next may be tried: waited for here, it
+  # would hold up the mailbox.
+  defp watch_due(%{client: %Client{socket: socket}}, at) when socket != nil, do: at
+  defp watch_due(%{reconnect_at: reconnect_at}, at), do: max(at, reconnect_at)
+
+  defp watch_io(state), do: %{identify: &identify/2, read: &watch_read/2, clock: state.clock}
+
+  defp watch_read(state, read) do
+    case read_words(state, read, 1) do
+      {{:ok, words, _n}, state} -> {{:ok, words}, state}
+      {{:skip_register, error, _n}, state} -> {{:refused, error}, state}
+      {{:skip_meter, reason, _n}, state} -> {{:error, reason}, state}
+    end
+  end
+
   # A copy's requests, and a restore's, are sent again on a gateway exception:
   # on a meter that answers polls it is transient, and giving up costs the
   # meter's night, where a poll loses one round. Set for each job's step and
@@ -614,6 +749,11 @@ defmodule Alavi.Poller do
         copy_retry: copy_retry(run),
         fills: filled(state.fills, run.filled)
     }
+  end
+
+  defp done(%{job: %Job{kind: :watch, watch: watch}} = state) do
+    watch_ended(state, watch, Watch.over(watch, now()))
+    %{state | job: nil}
   end
 
   defp done(%{job: %Job{kind: :probe}} = state) do
@@ -883,7 +1023,7 @@ defmodule Alavi.Poller do
     end
   end
 
-  # A copy's identity read: missed, whether answered or not.
+  # A copy's or a watch's identity read: missed, whether answered or not.
   defp identify(meter, state) do
     case reach(meter, state) do
       {{:unreached, reason, n, serial}, state} -> {{:missed, reason, n, serial}, state}
@@ -1046,7 +1186,7 @@ defmodule Alavi.Poller do
   defp retried({:error, error, client}, state, read, n) do
     state = %{state | client: client}
 
-    case Policy.next(error, n, state.endpoint) do
+    case Policy.next(error, n, retry_policy(state)) do
       :retry ->
         read_words(state, read, n + 1)
 
@@ -1061,6 +1201,9 @@ defmodule Alavi.Poller do
         {{:skip_register, error, n}, state}
     end
   end
+
+  defp retry_policy(%{job: %Job{kind: :watch}, endpoint: endpoint}), do: %{endpoint | retries: 0}
+  defp retry_policy(%{endpoint: endpoint}), do: endpoint
 
   # One read on the connection held, never reconnecting: a copy's selector
   # session must not move to another connection unseen.
@@ -1102,6 +1245,10 @@ defmodule Alavi.Poller do
     {anomalies, client} = Client.take_anomalies(client)
     {result, noted(%{state | client: client}, anomalies)}
   end
+
+  # The counts are sent, as evidence for the endpoint's timeout; a watch's
+  # reads, longer and a second apart, would swamp the polls'.
+  defp timed(%{job: %Job{kind: :watch}} = state, _unit, _n, _ms, _reply), do: state
 
   defp timed(state, unit, n, ms, reply) do
     record = &Latency.record(&1, state.today, n, ms, outcome(reply))
@@ -1154,9 +1301,14 @@ defmodule Alavi.Poller do
   end
 
   # Logged raw, and each late reply and each reply taken without its CRC
-  # counted on the day of the unit it came from.
-  defp noted(state, anomalies) do
-    state = log_raw(state, &RawLog.note(&1, anomalies, now()))
+  # counted on the day of the unit it came from, unless in a watch's step,
+  # which counts nothing.
+  defp noted(state, anomalies),
+    do: state |> log_raw(&RawLog.note(&1, anomalies, now())) |> count(anomalies)
+
+  defp count(%{job: %Job{kind: :watch}} = state, _anomalies), do: state
+
+  defp count(state, anomalies) do
     day = state.today || today(state)
 
     counted =

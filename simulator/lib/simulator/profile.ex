@@ -1,10 +1,10 @@
 defmodule Simulator.Profile do
   @moduledoc """
-  The parts of a `contract/profiles/*.json` register map the simulator needs.
-  Parsed independently of `alavi`, so the two sides cross-check each other.
+  The parts of a `contract/profiles/*.json` register map the simulator needs,
+  with the `contract/live/*.json` map of the same name, if there is one. Parsed independently of `alavi`, so the two sides cross-check each other.
   """
 
-  @enforce_keys [:name, :registers, :identity, :firmware, :meter_clock, :stored]
+  @enforce_keys [:name, :registers, :identity, :firmware, :meter_clock, :stored, :live]
   defstruct @enforce_keys
 
   @type table :: :holding | :input
@@ -100,21 +100,31 @@ defmodule Simulator.Profile do
           load_survey: survey(),
           max_demand: demand()
         }
-  @typedoc "`meter_clock` and `stored` are nil for a profile without them."
+  @typedoc """
+  What a live view reads: the live values and the setup registers by key, each
+  with its unit (nil for a code), and the power unit setting, `value` being
+  what a matching meter holds there.
+  """
+  @type live :: %{
+          registers: %{String.t() => %{spec: spec(), unit: String.t() | nil}},
+          power_unit: %{address: 0..0xFFFF, part: :low_byte | :word, value: 0..0xFFFF}
+        }
+  @typedoc "`meter_clock`, `stored` and `live` are nil for a profile without them."
   @type t :: %__MODULE__{
           name: String.t(),
           registers: %{String.t() => spec()},
           identity: identity(),
           firmware: firmware(),
           meter_clock: stamp() | nil,
-          stored: stored() | nil
+          stored: stored() | nil,
+          live: live() | nil
         }
 
   @doc "The repo's shared profile directory."
   @spec dir() :: Path.t()
   def dir, do: Path.expand("../../../contract/profiles", __DIR__)
 
-  @doc "Load profile `name` from `dir`."
+  @doc "Load profile `name` from `dir`, and its live map from `live` beside `dir`."
   @spec load!(String.t(), Path.t()) :: t()
   def load!(name, dir \\ dir()) do
     json = dir |> Path.join("#{name}.json") |> File.read!() |> JSON.decode!()
@@ -126,8 +136,37 @@ defmodule Simulator.Profile do
       identity: Map.new(identity, &identity_spec/1),
       firmware: json |> Map.get("firmware", %{}) |> Map.new(&firmware_spec/1),
       meter_clock: json |> Map.get("meter_clock") |> optional(&stamp/1),
-      stored: json |> Map.get("stored") |> optional(&stored/1)
+      stored: json |> Map.get("stored") |> optional(&stored/1),
+      live: live(Path.join([Path.dirname(dir), "live", "#{name}.json"]))
     }
+  end
+
+  defp live(path) do
+    case File.read(path) do
+      {:ok, text} -> text |> JSON.decode!() |> live_map()
+      {:error, :enoent} -> nil
+    end
+  end
+
+  defp live_map(%{"registers" => registers, "setup" => setup, "power_unit" => unit}) do
+    %{
+      registers: Map.new(registers ++ setup, &live_register/1),
+      power_unit: %{address: holding(unit), part: part(unit["part"]), value: unit["expect"]}
+    }
+  end
+
+  # A live value names no table, for its block does, always holding; a one-word
+  # entry has no word order.
+  defp live_register(entry) do
+    spec = %{
+      table: entry |> Map.get("table", "holding") |> table(),
+      address: entry["address"],
+      type: type(entry["type"]),
+      word_order: entry |> Map.get("word_order", "high_first") |> word_order(),
+      decimals: if(entry["type"] == "f32", do: nil, else: 0)
+    }
+
+    {entry["key"], %{spec: spec, unit: Map.get(entry, "unit")}}
   end
 
   defp optional(nil, _parse), do: nil
@@ -278,6 +317,7 @@ defmodule Simulator.Profile do
   defp firmware_type("hex"), do: :hex
 
   defp part("high_byte"), do: :high_byte
+  defp part("low_byte"), do: :low_byte
   defp part("word"), do: :word
 
   defp table("holding"), do: :holding
