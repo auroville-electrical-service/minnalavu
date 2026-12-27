@@ -22,10 +22,30 @@ defmodule Alavi.Status.Health do
           mismatched: non_neg_integer()
         }
 
-  @endpoint_states [:ok, :faulted, :degraded, :down, :waiting]
-  @meter_states [:ok, :partial, :missed, :waiting]
+  @endpoint_labels [
+    ok: "OK",
+    degraded: "some units not OK",
+    down: "down",
+    waiting: "no round yet",
+    faulted: "faulted: selector restore owed"
+  ]
+  @meter_labels [ok: "OK", partial: "partial", missed: "missed", waiting: "not read yet"]
 
-  # contract: test/alavi/status/page_test.exs "render/2"
+  @doc "Every state of an endpoint, in the order shown, and what the pages call it."
+  @spec endpoint_labels() :: [{endpoint_state(), String.t()}]
+  def endpoint_labels, do: @endpoint_labels
+
+  @doc "Every state of a meter, in the order shown, and what the pages call it."
+  @spec meter_labels() :: [{meter_state(), String.t()}]
+  def meter_labels, do: @meter_labels
+
+  @spec endpoint_label(endpoint_state()) :: String.t()
+  def endpoint_label(state), do: Keyword.fetch!(@endpoint_labels, state)
+
+  @spec meter_label(meter_state()) :: String.t()
+  def meter_label(state), do: Keyword.fetch!(@meter_labels, state)
+
+  # contract: test/alavi/status/collector_page_test.exs "render/2"
   @spec endpoint(Snapshot.endpoint()) :: endpoint_state()
   def endpoint(%{selectors: %{state: "owed"}}), do: :faulted
   def endpoint(%{rounds: []}), do: :waiting
@@ -39,7 +59,7 @@ defmodule Alavi.Status.Health do
     end
   end
 
-  # contract: test/alavi/status/page_test.exs "render/2"
+  # contract: test/alavi/status/collector_page_test.exs "render/2"
   @doc "The meter's outcome in its endpoint's last round."
   @spec meter(Snapshot.endpoint(), Snapshot.meter()) :: meter_state()
   def meter(%{rounds: []}, _meter), do: :waiting
@@ -51,27 +71,27 @@ defmodule Alavi.Status.Health do
     end
   end
 
-  # contract: test/alavi/status/page_test.exs "render/2"
+  # contract: test/alavi/status/collector_page_test.exs "render/2"
   @doc "A serial was read, one was configured, and they differ."
   @spec mismatched?(Snapshot.meter()) :: boolean()
   def mismatched?(%{serial_expected: nil}), do: false
   def mismatched?(%{serial: nil}), do: false
   def mismatched?(%{serial_expected: expected, serial: read}), do: expected != read
 
-  # contract: test/alavi/status/page_test.exs "render/2"
+  # contract: test/alavi/status/collector_page_test.exs "render/2"
   @spec counts(Snapshot.t()) :: counts()
   def counts(%Snapshot{endpoints: endpoints}) do
     meters = for e <- endpoints, m <- e.meters, do: {e, m}
 
     %{
-      endpoints: tally(endpoints, @endpoint_states, &endpoint/1),
-      meters: tally(meters, @meter_states, fn {e, m} -> meter(e, m) end),
+      endpoints: tally(endpoints, @endpoint_labels, &endpoint/1),
+      meters: tally(meters, @meter_labels, fn {e, m} -> meter(e, m) end),
       mismatched: Enum.count(meters, fn {_e, m} -> mismatched?(m) end)
     }
   end
 
   defp tally(items, states, state_of) do
-    zero = Map.new(states, &{&1, 0})
+    zero = Map.new(states, fn {state, _label} -> {state, 0} end)
     Enum.reduce(items, zero, fn item, acc -> Map.update!(acc, state_of.(item), &(&1 + 1)) end)
   end
 

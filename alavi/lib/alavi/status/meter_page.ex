@@ -5,7 +5,8 @@ defmodule Alavi.Status.MeterPage do
   The page of one meter, where an operator starts and stops a watch of its
   live values, and what the page shows of a watch each second: the values
   and their age, or why there are none. Values older than #{@stale_ms} ms are
-  not shown.
+  not shown. Below them, what the collector last read from the meter for its
+  own rounds, as it was when the page was loaded.
 
   The page's script, `live.js` beside this file, is compiled in.
   """
@@ -14,7 +15,7 @@ defmodule Alavi.Status.MeterPage do
 
   alias Alavi.Live.{Screen, Viewer}
   alias Alavi.MissedRead
-  alias Alavi.Status.Snapshot
+  alias Alavi.Status.{Health, Snapshot}
 
   @script_path Path.join(__DIR__, "live.js")
   @external_resource @script_path
@@ -34,7 +35,7 @@ defmodule Alavi.Status.MeterPage do
     with {:ok, e, m} <- find(snapshot, n, unit) do
       title = "#{e.host}:#{e.port} unit #{unit}"
       head = ~s|<script src="/live.js" defer></script>|
-      {:ok, document("alavi meter: #{title}", head, body(m, n, title, token))}
+      {:ok, document("alavi meter: #{title}", head, body(e, m, n, title, token))}
     end
   end
 
@@ -50,28 +51,60 @@ defmodule Alavi.Status.MeterPage do
     end
   end
 
-  defp body(m, n, title, token) do
+  defp body(e, m, n, title, token) do
     [
       "<h1>alavi meter ",
       text(title),
       "</h1>",
-      ~s|<p class="note"><a href="/endpoint/#{n}">Back to the endpoint</a>. Live values are |,
+      ~s|<p class="note"><a href="/">Find a meter</a>, or go to <a href="/endpoint/#{n}">its |,
+      ~s|endpoint</a>. Live values are |,
       "read from the meter about once a second while this page is open, for a limited ",
       "time, and are not stored.</p>",
-      pairs([
-        {"Profile", text(m.profile)},
-        {"Serial expected", or_none(m.serial_expected, "not configured")},
-        {"Serial last read", or_none(m.serial, "not read yet")}
-      ]),
+      pairs([{"Serial", serial(m)}, {"Profile", text(m.profile)}]),
       "<h2>Live values</h2>",
       ~s|<p><button id="start" type="button">Start reading</button>|,
       ~s|<button id="stop" type="button" disabled>Stop reading</button></p>|,
       ~s|<div id="live" data-watch="/endpoint/#{n}/meter/#{m.unit_id}/watch" |,
       ~s|data-token="|,
       text(token),
-      ~s|"></div><noscript><p class="bad">Live values need JavaScript.</p></noscript>|
+      ~s|"></div><noscript><p class="bad">Live values need JavaScript.</p></noscript>|,
+      "<h2>The collector's own readings</h2>",
+      ~s|<p class="note">As they were when this page was loaded. Times are UTC, but for |,
+      "when the meter is next due, which is the collector's local time.</p>",
+      pairs([
+        {"Last round", meter_state(Health.meter(e, m))},
+        {"Last read", or_none(m.last_read_at, "never")},
+        {"Next due", next_due(m)},
+        {"Serial expected", or_none(m.serial_expected, "not configured")},
+        {"Product code read", or_none(m.product_code, "not read yet")},
+        {"Firmware read", firmware(m.firmware)},
+        {"Missed reads since start", flagged(m.missed_reads)}
+      ]),
+      registers(m.registers)
     ]
   end
+
+  defp firmware(nil), do: none_text("not read yet")
+
+  defp firmware(f) do
+    names = [f.software, f.firmware_1, f.firmware_2, f.modbus_version]
+    [Enum.map_intersperse(names, " / ", &or_none(&1, "not given")), " at ", text(f.read_at)]
+  end
+
+  defp registers(registers) do
+    table(
+      ["Register", "Value", "Unit", "Read at", "Source"],
+      Enum.map(registers, fn r ->
+        [text(r.key), [~s|<span class="mono">|, or_none(r.value, "not read yet"), "</span>"]] ++
+          [text(r.unit), or_none(r.read_at), source(r)]
+      end)
+    )
+  end
+
+  defp source(%{placeholder: true} = r),
+    do: [or_none(r.source), ~s| <span class="warn">placeholder</span>|]
+
+  defp source(r), do: or_none(r.source)
 
   # contract: test/alavi/status/meter_page_test.exs "look/1"
   @doc "What a watch has to show now, and whether it is over."
@@ -156,7 +189,7 @@ defmodule Alavi.Status.MeterPage do
   def refused(reason) when reason in [:retiring, :restarting, :poller_down, :not_running],
     do: "The collector is not reading this line just now; try again shortly."
 
-  defp gone, do: "The collector no longer polls this meter; go back to the summary."
+  defp gone, do: "The collector no longer polls this meter; go back to the home page."
 
   defp copying,
     do: "the nightly copy of the meters' stored entries is using this line; try when it is done."

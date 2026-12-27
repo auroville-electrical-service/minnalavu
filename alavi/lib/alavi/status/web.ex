@@ -6,9 +6,11 @@ defmodule Alavi.Status.Web do
   in code, whatever the settings say, so the page is never reachable from
   the network: only the port is configured.
 
-  `GET /` is the summary page and `GET /endpoint/<n>` the page of the `n`th
-  endpoint in the polling config, from 1 (`Alavi.Status.Page`, each refreshing
-  every #{@refresh_s} s); `GET /status.json` is the snapshot as `status.json`
+  `GET /` is the home page (`Alavi.Status.HomePage`), and `GET /?q=<words>` the
+  same with the meters found. `GET /collector` is the collector's state in full
+  (`Alavi.Status.CollectorPage`) and `GET /endpoint/<n>` the page of the `n`th
+  endpoint in the polling config, from 1 (`Alavi.Status.EndpointPage`), both
+  refreshing every #{@refresh_s} s; `GET /status.json` is the snapshot as `status.json`
   holds it. `GET /endpoint/<n>/meter/<unit>` is a meter's page
   (`Alavi.Status.MeterPage`), the one page with a script, `GET /live.js`.
   Its requests are the only ones that act, and only to read the meter:
@@ -35,7 +37,7 @@ defmodule Alavi.Status.Web do
 
   alias Alavi.Live.Viewer
   alias Alavi.Status
-  alias Alavi.Status.{MeterPage, Page, Snapshot}
+  alias Alavi.Status.{CollectorPage, EndpointPage, HomePage, MeterPage, Snapshot}
 
   Record.defrecordp(:mod, Record.extract(:mod, from_lib: "inets/include/httpd.hrl"))
 
@@ -44,6 +46,7 @@ defmodule Alavi.Status.Web do
   @plain ~c"text/plain; charset=utf-8"
   @javascript ~c"text/javascript; charset=utf-8"
   @csp ~c"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  @form_csp ~c"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
   @script_csp @csp ++ ~c"; script-src 'self'; connect-src 'self'"
 
   @typedoc """
@@ -132,7 +135,7 @@ defmodule Alavi.Status.Web do
 
   defp respond(request, site) do
     with :ok <- host(request.hosts, site.port),
-         {:ok, allowed, handle} <- request.path |> String.split("/") |> route(),
+         {:ok, allowed, handle} <- route(request.path),
          :ok <- method(request.method, allowed),
          :ok <- asked_by_page(request, allowed, site.token),
          {:ok, type, body, csp} <- handle.(site) do
@@ -171,30 +174,47 @@ defmodule Alavi.Status.Web do
   end
 
   # The method a path takes, and what answers it.
-  defp route(["", ""]),
-    do: {:ok, :get, &shown(&1, fn s -> {:ok, @html, Page.render(s, @refresh_s), @csp} end)}
+  defp route("/"), do: home(nil)
 
-  defp route(["", "status.json"]),
+  defp route("/?" <> query) do
+    case :uri_string.dissect_query(query) do
+      [{"q", words}] when is_binary(words) -> home(words)
+      _other -> not_found()
+    end
+  end
+
+  defp route(path), do: path |> String.split("/") |> page()
+
+  defp home(query) do
+    render = &{:ok, @html, HomePage.render(&1, query, DateTime.utc_now()), @form_csp}
+    {:ok, :get, &shown(&1, render)}
+  end
+
+  defp page(["", "collector"]),
+    do:
+      {:ok, :get, &shown(&1, fn s -> {:ok, @html, CollectorPage.render(s, @refresh_s), @csp} end)}
+
+  defp page(["", "status.json"]),
     do:
       {:ok, :get, &shown(&1, fn s -> {:ok, ~c"application/json", Snapshot.to_json(s), @csp} end)}
 
-  defp route(["", "live.js"]),
+  defp page(["", "live.js"]),
     do: {:ok, :get, fn _site -> {:ok, @javascript, MeterPage.script(), @csp} end}
 
-  defp route(["", "endpoint", n]),
+  defp page(["", "endpoint", n]),
     do: numbered([n], :get, fn site, [n] -> shown(site, &endpoint(&1, n)) end)
 
-  defp route(["", "endpoint", n, "meter", unit]),
+  defp page(["", "endpoint", n, "meter", unit]),
     do:
       numbered([n, unit], :get, fn site, [n, unit] -> shown(site, &meter(&1, n, unit, site)) end)
 
-  defp route(["", "endpoint", n, "meter", unit, "watch"]),
+  defp page(["", "endpoint", n, "meter", unit, "watch"]),
     do:
       numbered([n, unit], :post, fn site, [n, unit] -> shown(site, &watch(&1, n, unit, site)) end)
 
-  defp route(["", "watch", id]), do: {:ok, :get, &look(&1, id)}
-  defp route(["", "watch", id, "stop"]), do: {:ok, :post, &stop(&1, id)}
-  defp route(_path), do: not_found()
+  defp page(["", "watch", id]), do: {:ok, :get, &look(&1, id)}
+  defp page(["", "watch", id, "stop"]), do: {:ok, :post, &stop(&1, id)}
+  defp page(_path), do: not_found()
 
   defp numbered(texts, method, handle) do
     if Enum.all?(texts, &(&1 =~ ~r/\A[1-9][0-9]{0,5}\z/)),
@@ -203,7 +223,7 @@ defmodule Alavi.Status.Web do
   end
 
   defp endpoint(snapshot, n) do
-    case Page.endpoint(snapshot, n, @refresh_s) do
+    case EndpointPage.render(snapshot, n, @refresh_s) do
       {:ok, body} -> {:ok, @html, body, @csp}
       :error -> not_found()
     end
@@ -250,7 +270,7 @@ defmodule Alavi.Status.Web do
   defp not_found,
     do:
       {:error, 404,
-       "Not found: the summary is at /, endpoint n's page at /endpoint/<n>, " <>
+       "Not found: the home page is at /, endpoint n's page at /endpoint/<n>, " <>
          "and the data at /status.json\n", []}
 
   defp shown(site, render), do: answering(fn -> site.status |> Status.read() |> render.() end)

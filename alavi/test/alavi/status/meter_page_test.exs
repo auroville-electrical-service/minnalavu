@@ -32,6 +32,28 @@ defmodule Alavi.Status.MeterPageTest do
       assert html =~ "SIM-8"
       assert html =~ ~s|<a href="/endpoint/2">|
     end
+
+    test "shows what the collector last read: names, registers and their sources" do
+      snapshot = StatusFixture.snapshot(10, 5, missing: [{1, 2}])
+      {:ok, html} = MeterPage.render(snapshot, 1, 1, "tok-1")
+
+      assert html =~ "<th>Product code read</th><td>ELITE440-445</td>"
+
+      assert html =~
+               "<th>Firmware read</th><td>SIM-SW / SIM-F1 / SIM-F2 / 0100 at 2026-11-14T10:00:00Z"
+
+      for r <- hd(hd(snapshot.endpoints).meters).registers do
+        assert html =~ "<td>#{r.key}</td>"
+        assert html =~ "<td>#{r.source}</td>"
+      end
+
+      assert html =~
+               ~s|<span class="mono">123456.789</span></td><td>kWh</td><td>2026-11-14T10:00:00Z</td>|
+
+      {:ok, missed} = MeterPage.render(snapshot, 1, 2, "tok-1")
+      assert missed =~ ~s|<th>Last round</th><td><span class="bad">missed</span>|
+      assert missed =~ ~s|<th>Missed reads since start</th><td><span class="bad">40</span>|
+    end
   end
 
   describe "look/1" do

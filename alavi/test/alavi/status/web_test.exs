@@ -116,13 +116,48 @@ defmodule Alavi.Status.WebTest do
   end
 
   describe "GET /" do
-    test "the summary escapes what devices sent, and flags a serial mismatch", %{tmp_dir: dir} do
+    test "is a search, which finds a meter by its serial and may submit only here",
+         %{tmp_dir: dir} do
+      {status, port} = start!(dir)
+      Status.round(status, [reading(1, @hostile), reading(3, "SIM-3")])
+      :ok = eventually!(fn -> hd(Status.read(status).endpoints).rounds != [] end)
+
+      {200, headers, body} = request(port, "GET", "/")
+      assert headers["content-security-policy"] =~ "form-action 'self'"
+      assert body =~ ~s|<form action="/" method="get">|
+      refute body =~ "http-equiv"
+      refute body =~ "Meters found"
+
+      {200, _, found} = request(port, "GET", "/?q=sim-3")
+      assert found =~ ~s|<a href="/endpoint/1/meter/3">SIM-3</a>|
+      refute found =~ "/endpoint/1/meter/1"
+
+      {200, _, hostile} = request(port, "GET", "/?q=%3Cscript%3E+u1")
+      assert hostile =~ ~s|value="&lt;script&gt; u1"|
+      assert hostile =~ ~s|<a href="/endpoint/1/meter/1">|
+      refute hostile =~ "<script"
+    end
+
+    test "a query that is not one search gets 404", %{tmp_dir: dir} do
+      {_status, port} = start!(dir)
+
+      for query <- ["", "q", "x=1", "q=1&q=2", "q=1&x=2", "q=%ff"] do
+        assert {404, _, _} = request(port, "GET", "/?" <> query)
+      end
+
+      # httpd refuses a malformed escape itself.
+      assert {400, _, _} = request(port, "GET", "/?q=%zz")
+    end
+  end
+
+  describe "GET /collector" do
+    test "escapes what devices sent, and flags a serial mismatch", %{tmp_dir: dir} do
       {status, port} = start!(dir)
       Status.round(status, [reading(1, @hostile), reading(3, "SIM-3")])
       Status.raw_lines(status, ["unit 1: reply <img src=x onerror=alert(2)>"])
       :ok = eventually!(fn -> Status.read(status).raw_lines != [] end)
 
-      {200, headers, body} = request(port, "GET", "/")
+      {200, headers, body} = request(port, "GET", "/collector")
 
       assert headers["content-type"] == "text/html; charset=utf-8"
       assert body =~ ~s|<meta http-equiv="refresh" content="5">|
@@ -154,7 +189,7 @@ defmodule Alavi.Status.WebTest do
   end
 
   describe "GET /endpoint/<n>" do
-    test "is the endpoint's page, escaped, with its register values and a mismatch flagged",
+    test "is the endpoint's page, escaped, with a mismatch flagged",
          %{tmp_dir: dir} do
       {status, port} = start!(dir)
       Status.round(status, [reading(1, @hostile), reading(3, "SIM-3")])
@@ -166,33 +201,9 @@ defmodule Alavi.Status.WebTest do
       assert body =~ ~s|<meta http-equiv="refresh" content="5">|
       assert body =~ "<h1>alavi endpoint 127.0.0.1:5020</h1>"
       refute body =~ "<script"
-      assert body =~ "<th>Product code read</th><td>&lt;script&gt;alert(1)&lt;/script&gt;</td>"
-      assert body =~ "1234.500"
+      assert body =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
       assert [_one] = Regex.scan(~r/MISMATCH/, body)
       refute body =~ ~r/<(form|button|input|script)/i
-    end
-
-    test "shows each meter's names as last read, escaped, and those not given", %{tmp_dir: dir} do
-      {status, port} = start!(dir)
-
-      Status.firmware(status, %FirmwareRead{
-        endpoint: %{host: "127.0.0.1", port: 5020},
-        unit_id: 1,
-        meter_serial: "SIM-1",
-        product_code: "ELITE440-445",
-        timestamp: @now,
-        software: @hostile,
-        firmware_1: "SIM-F1",
-        firmware_2: nil,
-        modbus_version: "0100"
-      })
-
-      :ok = eventually!(fn -> hd(hd(Status.read(status).endpoints).meters).firmware != nil end)
-      {200, _headers, body} = request(port, "GET", "/endpoint/1")
-
-      refute body =~ "<script"
-      assert body =~ "&lt;script&gt;alert(1)&lt;/script&gt; / SIM-F1 / "
-      assert body =~ ~s|<span class="note">not given</span> / 0100 at 2026-11-14T10:00:00Z|
     end
   end
 
@@ -256,6 +267,29 @@ defmodule Alavi.Status.WebTest do
     do: [{"Origin", "http://127.0.0.1:#{port}"}, {"X-Alavi-Token", token}, {"Content-Length", 0}]
 
   describe "GET /endpoint/<n>/meter/<unit>" do
+    test "shows the meter's names as last read, escaped, and those not given", %{tmp_dir: dir} do
+      {status, port} = start!(dir)
+
+      Status.firmware(status, %FirmwareRead{
+        endpoint: %{host: "127.0.0.1", port: 5020},
+        unit_id: 1,
+        meter_serial: "SIM-1",
+        product_code: "ELITE440-445",
+        timestamp: @now,
+        software: @hostile,
+        firmware_1: "SIM-F1",
+        firmware_2: nil,
+        modbus_version: "0100"
+      })
+
+      :ok = eventually!(fn -> hd(hd(Status.read(status).endpoints).meters).firmware != nil end)
+      {200, _headers, body} = request(port, "GET", "/endpoint/1/meter/1")
+
+      refute body =~ "<script>"
+      assert body =~ "&lt;script&gt;alert(1)&lt;/script&gt; / SIM-F1 / "
+      assert body =~ ~s|<span class="note">not given</span> / 0100 at 2026-11-14T10:00:00Z|
+    end
+
     test "is the one page with a script, its own, and no refresh", %{tmp_dir: dir} do
       {_status, port} = start!(dir)
       {200, headers, body} = request(port, "GET", "/endpoint/1/meter/3")
@@ -361,7 +395,7 @@ defmodule Alavi.Status.WebTest do
     test "the token appears in neither response", %{tmp_dir: dir} do
       {_status, port} = start!(dir)
 
-      for path <- ["/", "/status.json"] do
+      for path <- ["/collector", "/status.json"] do
         {200, _headers, body} = request(port, "GET", path)
         assert body =~ "server.url"
         refute body =~ "SECRET"

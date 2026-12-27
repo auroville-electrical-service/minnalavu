@@ -1,9 +1,12 @@
 defmodule Alavi.Status.Html do
   @moduledoc """
-  The markup the status pages share. Whatever comes from a device, the
+  The markup the status pages share, and the values more than one of them
+  shows the same way. Whatever comes from a device, the
   settings or a server goes through `text/1` or a helper that calls it;
   the iodata these return is markup already, never escaped again.
   """
+
+  alias Alavi.Status.{Health, Snapshot}
 
   @style """
   body{font:14px/1.4 system-ui,sans-serif;margin:16px;color:#111;background:#fff}
@@ -14,10 +17,11 @@ defmodule Alavi.Status.Html do
   th{background:#eee}
   code,.mono{font-family:monospace;word-break:break-all}
   .bad{background:#fdd;color:#900;font-weight:bold}.warn{background:#ffe8b0}
-  .ok{color:#060}.note{color:#555}.eps a{margin-right:10px;white-space:nowrap}
+  .ok{color:#060}.note{color:#555}.ep{display:inline-block;margin-right:10px;white-space:nowrap}
   .live th:first-child{min-width:190px}
   .live td{min-width:90px;text-align:right;font-variant-numeric:tabular-nums}
   .live td:first-child{text-align:left}
+  input{font:inherit;padding:4px 8px;margin-right:8px;width:22em;max-width:100%}
   button{font:inherit;padding:4px 14px;margin-right:8px}
   """
 
@@ -37,6 +41,53 @@ defmodule Alavi.Status.Html do
       "</body></html>"
     ])
   end
+
+  @doc "A whole page that reloads itself every `refresh_s` seconds."
+  @spec refreshing(String.t(), pos_integer(), iodata()) :: String.t()
+  def refreshing(title, refresh_s, body),
+    do: document(title, ~s|<meta http-equiv="refresh" content="#{refresh_s}">|, body)
+
+  @doc "A link to the page of the `n`th endpoint."
+  @spec endpoint_link(Snapshot.endpoint(), pos_integer()) :: iodata()
+  def endpoint_link(e, n),
+    do: [~s|<a href="/endpoint/#{n}">|, text(e.host), ":", text(e.port), "</a>"]
+
+  @doc "A link to the page of the meter at `unit` of the `n`th endpoint, `label` is markup."
+  @spec meter_link(pos_integer(), 1..247, iodata()) :: iodata()
+  def meter_link(n, unit, label),
+    do: [~s|<a href="/endpoint/#{n}/meter/#{unit}">|, label, "</a>"]
+
+  @doc "A meter's serial as last read, or the one expected while none was; a mismatch flagged."
+  @spec serial(Snapshot.meter()) :: iodata()
+  def serial(%{serial: nil, serial_expected: nil}), do: none_text("not read yet")
+  def serial(%{serial: nil, serial_expected: s}), do: [text(s), " ", none_text("(not read yet)")]
+
+  def serial(%{serial: read} = m) do
+    if Health.mismatched?(m),
+      do: [
+        bad(read),
+        ~s| <span class="bad">MISMATCH</span> (expected |,
+        text(m.serial_expected),
+        ")"
+      ],
+      else: text(read)
+  end
+
+  @spec meter_state(Health.meter_state()) :: iodata()
+  def meter_state(state) when state in [:ok, :waiting], do: text(Health.meter_label(state))
+  def meter_state(state), do: bad(Health.meter_label(state))
+
+  @spec next_due(Snapshot.meter()) :: iodata()
+  def next_due(%{next_due_at: nil}), do: none_text("not known yet")
+  def next_due(%{next_due_at: at, retrying: false}), do: text(at)
+
+  def next_due(%{next_due_at: at, retrying: true}),
+    do: [text(at), " ", warn("retry after a miss")]
+
+  @doc "A count that should be 0."
+  @spec flagged(non_neg_integer()) :: iodata()
+  def flagged(0), do: text(0)
+  def flagged(n), do: bad(n)
 
   @spec pairs([{iodata(), iodata()}]) :: iodata()
   def pairs(rows) do
