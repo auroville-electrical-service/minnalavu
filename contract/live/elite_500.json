@@ -1,0 +1,367 @@
+{
+  "schema_version": 1,
+  "profile": "elite_500",
+  "sources": [
+    "elite_500-a"
+  ],
+  "power_unit": {
+    "table": "holding",
+    "address": 1958,
+    "part": "word",
+    "expect": 3,
+    "absent_ok": false,
+    "source": "elite_500-a",
+    "verified_on_device": null
+  },
+  "block": {
+    "table": "holding",
+    "address": 99,
+    "count": 78,
+    "source": "elite_500-a",
+    "verified_on_device": null
+  },
+  "registers": [
+    {
+      "key": "voltage_l1",
+      "address": 99,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_l2",
+      "address": 101,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_l3",
+      "address": 103,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_average",
+      "address": 105,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_l1_l2",
+      "address": 107,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_l2_l3",
+      "address": 109,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_l3_l1",
+      "address": 111,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "current_l1",
+      "address": 113,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "current_l2",
+      "address": 115,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "current_l3",
+      "address": 117,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "current_neutral",
+      "address": 119,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "active_current_l1",
+      "address": 121,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "active_current_l2",
+      "address": 123,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "active_current_l3",
+      "address": 125,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "reactive_current_l1",
+      "address": 127,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "reactive_current_l2",
+      "address": 129,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "reactive_current_l3",
+      "address": 131,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "power_factor_l1",
+      "address": 133,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "power_factor_l2",
+      "address": 135,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "power_factor_l3",
+      "address": 137,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "power_factor_average",
+      "address": 139,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "active_power_l1",
+      "address": 141,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kW",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "active_power_l2",
+      "address": 143,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kW",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "active_power_l3",
+      "address": 145,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kW",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "active_power_total",
+      "address": 147,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kW",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "reactive_power_l1",
+      "address": 149,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kvar",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "reactive_power_l2",
+      "address": 151,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kvar",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "reactive_power_l3",
+      "address": 153,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kvar",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "reactive_power_total",
+      "address": 155,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kvar",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "apparent_power_l1",
+      "address": 157,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kVA",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "apparent_power_l2",
+      "address": 159,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kVA",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "apparent_power_l3",
+      "address": 161,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kVA",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "apparent_power_total",
+      "address": 163,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "kVA",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "phase_angle_l1_l2",
+      "address": 165,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "deg",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "phase_angle_l2_l3",
+      "address": 167,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "deg",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "phase_angle_l3_l1",
+      "address": 169,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "deg",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "frequency",
+      "address": 171,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "Hz",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "temperature",
+      "address": 175,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "degC",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    }
+  ]
+}
