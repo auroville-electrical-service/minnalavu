@@ -13,13 +13,70 @@
     "source": "elite_440-a",
     "verified_on_device": null
   },
-  "block": {
-    "table": "holding",
-    "address": 99,
-    "count": 78,
-    "source": "elite_440-a",
-    "verified_on_device": null
-  },
+  "setup": [
+    {
+      "key": "wiring",
+      "address": 40,
+      "type": "u16",
+      "names": {
+        "1": "HT 3-phase 4-wire",
+        "2": "HT 3-phase 3-wire",
+        "3": "LT 3-phase 4-wire"
+      },
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "primary_voltage",
+      "address": 41,
+      "type": "u32",
+      "word_order": "high_first",
+      "unit": "V",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "primary_current",
+      "address": 43,
+      "type": "u16",
+      "unit": "A",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "secondary_voltage",
+      "address": 44,
+      "type": "u16",
+      "unit": "V",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "secondary_current",
+      "address": 45,
+      "type": "u16",
+      "unit": "A",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    }
+  ],
+  "blocks": [
+    {
+      "table": "holding",
+      "address": 99,
+      "count": 96,
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "table": "holding",
+      "address": 195,
+      "count": 4,
+      "software_from": "M3X2G07",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    }
+  ],
   "registers": [
     {
       "key": "voltage_l1",
@@ -360,6 +417,105 @@
       "type": "f32",
       "word_order": "low_first",
       "unit": "degC",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_voltage_l1",
+      "address": 177,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_voltage_l2",
+      "address": 179,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_voltage_l3",
+      "address": 181,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_current_l1",
+      "address": 183,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_current_l2",
+      "address": 185,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_current_l3",
+      "address": 187,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_power_l1",
+      "address": 189,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_power_l2",
+      "address": 191,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_power_l3",
+      "address": 193,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_line_average",
+      "address": 195,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_440-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "current_average",
+      "address": 197,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
       "source": "elite_440-a",
       "verified_on_device": null
     }

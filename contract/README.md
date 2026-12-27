@@ -42,14 +42,19 @@ What the collector and the server share. Nothing else is shared between them.
   `max_demand`, so per-interval energy is never differenced as a meter
   reading. A net figure is never a stored quantity.
 - `live/*.json`: what a live view shows of a meter now, one file per profile:
-  voltages, currents, powers, power factors, angles, frequency and
-  temperature. Shown, never stored or sent, and never a source of energy, so
+  voltages, currents, powers, power factors, angles, harmonic distortion,
+  frequency and temperature. Shown, never stored or sent, and never a source of energy, so
   they are not in the profile, whose `registers` are all polled and recorded,
-  and have no version for a batch to cite. `block` is the one read that covers
-  every register, and the profile's `meter_clock`. The powers are in the
+  and have no version for a batch to cite. `blocks` are the reads that together cover
+  every register, and the profile's `meter_clock`; one with `software_from` is
+  read only on a meter whose software name (the profile's `firmware`) is that
+  or later, compared as text, and its registers have no value on the others.
+  `setup` is what a view reads once, when it opens: the wiring, whose `names`
+  give each code's meaning, and the transformer ratios. The powers are in the
   units given only when `power_unit` reads its `expect`; with `absent_ok`, a
-  meter that lacks the setting uses them too. Unit `1` is a bare ratio, and
-  `deg` and `degC` are degrees of angle and Celsius.
+  meter that lacks the setting uses them too. Unit `1` is a bare ratio, `%`
+  a percentage, `rpm` turns a minute, and `deg` and `degC` are degrees of angle
+  and Celsius. A register that reads as NaN has no value.
 - `latency/buckets.v*.json`: the bounds of the request latency histogram's
   buckets, upper bounds in milliseconds, one file per version. A version never
   changes once a batch cites it; a change is a new version in a new file, and

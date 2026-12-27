@@ -13,14 +13,205 @@
     "source": "elite_500-a",
     "verified_on_device": null
   },
-  "block": {
-    "table": "holding",
-    "address": 99,
-    "count": 78,
-    "source": "elite_500-a",
-    "verified_on_device": null
-  },
+  "setup": [
+    {
+      "key": "wiring",
+      "address": 1799,
+      "type": "u32",
+      "word_order": "high_first",
+      "names": {
+        "0": "LV 3-phase 4-wire",
+        "1": "HV 3-phase 4-wire",
+        "2": "HV 3-phase 3-wire",
+        "3": "1-phase 2-wire",
+        "4": "1 CT 3 PT",
+        "5": "LV 3 CT",
+        "6": "3 CT 2 PT",
+        "7": "2 CT 2 PT"
+      },
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "primary_voltage",
+      "address": 1801,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "primary_current",
+      "address": 1803,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "secondary_voltage",
+      "address": 1805,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "secondary_current",
+      "address": 1807,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    }
+  ],
+  "blocks": [
+    {
+      "table": "holding",
+      "address": 71,
+      "count": 122,
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "table": "holding",
+      "address": 193,
+      "count": 6,
+      "source": "elite_500-a",
+      "verified_on_device": null
+    }
+  ],
   "registers": [
+    {
+      "key": "reactive_current_average",
+      "address": 71,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "active_current_average",
+      "address": 73,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "distortion_power_factor_average",
+      "address": 75,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "distortion_power_factor_l1",
+      "address": 77,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "distortion_power_factor_l2",
+      "address": 79,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "distortion_power_factor_l3",
+      "address": 81,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "rotation_speed",
+      "address": 83,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "rpm",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_current_angle_l1",
+      "address": 85,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "deg",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_current_angle_l2",
+      "address": 87,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "deg",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_current_angle_l3",
+      "address": 89,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "deg",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "displacement_power_factor_l1",
+      "address": 91,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "displacement_power_factor_l2",
+      "address": 93,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "displacement_power_factor_l3",
+      "address": 95,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "displacement_power_factor_average",
+      "address": 97,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "1",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
     {
       "key": "voltage_l1",
       "address": 99,
@@ -360,6 +551,105 @@
       "type": "f32",
       "word_order": "low_first",
       "unit": "degC",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_voltage_l1",
+      "address": 177,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_voltage_l2",
+      "address": 179,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_voltage_l3",
+      "address": 181,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_current_l1",
+      "address": 183,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_current_l2",
+      "address": 185,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_current_l3",
+      "address": 187,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_power_l1",
+      "address": 189,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_power_l2",
+      "address": 191,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "thd_power_l3",
+      "address": 193,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "%",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "voltage_line_average",
+      "address": 195,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "V",
+      "source": "elite_500-a",
+      "verified_on_device": null
+    },
+    {
+      "key": "current_average",
+      "address": 197,
+      "type": "f32",
+      "word_order": "low_first",
+      "unit": "A",
       "source": "elite_500-a",
       "verified_on_device": null
     }
