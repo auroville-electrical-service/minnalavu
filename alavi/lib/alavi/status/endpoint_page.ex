@@ -132,6 +132,9 @@ defmodule Alavi.Status.EndpointPage do
   defp copy_state(%{state: "faulted"} = c),
     do: [bad("stopped, a restore owed"), " at ", text(c.at)]
 
+  defp copy_state(%{state: "unreachable"} = c),
+    do: [bad("a meter not reached"), " at ", text(c.at), "; tried again after its retry interval"]
+
   defp copy_error(nil), do: none_text("none")
 
   defp copy_error(e),

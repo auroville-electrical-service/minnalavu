@@ -47,6 +47,10 @@ defmodule Alavi.Status.EndpointPageTest do
       assert shown.({:finished, :done}) =~ "done for tonight</span> at 2026-11-14T10:00:00Z"
       assert shown.({:finished, :window}) =~ "the window closed</span>"
       assert shown.({:finished, :fault}) =~ ~s|<span class="bad">stopped, a restore owed</span>|
+      assert shown.({:finished, :retiring}) =~ "the poller retiring</span>"
+
+      assert shown.({:finished, :unreachable}) =~
+               ~s|<span class="bad">a meter not reached</span> at 2026-11-14T10:00:00Z; tried again|
 
       assert shown.({:not_finite, 3}) =~
                ~s|waiting for the window (window 02:00–03:00 collector time); <span class="warn">3</span> not finite, not sent|
