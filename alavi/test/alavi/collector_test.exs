@@ -569,7 +569,7 @@ defmodule Alavi.CollectorTest do
       File.write!(path, JSON.encode!(config))
 
       json = %{
-        "schema_version" => 3,
+        "schema_version" => 4,
         "polling_config" => path,
         "profiles_dir" => Simulator.Profile.dir(),
         "buffer" => %{
@@ -590,7 +590,7 @@ defmodule Alavi.CollectorTest do
         },
         "raw_bytes_log" => %{"max_frame_bytes" => 64, "max_lines" => 10, "window_ms" => 60_000},
         "clock" => %{"refresh_ms" => 300_000, "ntp_servers" => []},
-        "status" => %{"port" => 8502}
+        "status" => %{"port" => 8502, "allow" => []}
       }
 
       {:ok, settings} = Settings.parse(json)

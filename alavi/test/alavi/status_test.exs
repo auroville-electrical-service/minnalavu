@@ -693,6 +693,7 @@ defmodule Alavi.StatusTest do
           name: :"status_#{System.unique_integer([:positive])}"
         ],
         port: 0,
+        allow: [],
         viewer: :"viewer_#{System.unique_integer([:positive])}",
         pollers: :no_pollers
       ]
@@ -726,6 +727,7 @@ defmodule Alavi.StatusTest do
       opts = [
         status: [file: Path.join(dir, "status.json"), name: :no_status],
         port: 0,
+        allow: [],
         viewer: :no_viewer,
         pollers: :no_pollers
       ]

@@ -22,10 +22,10 @@ defmodule Alavi.Status.WebTest do
   end
 
   defp web(status, dir, live \\ [viewer: :no_viewer, pollers: :no_pollers]),
-    do: [port: 0, status: status, root: dir] ++ live
+    do: [port: 0, allow: [], status: status, root: dir] ++ live
 
   # A status for one endpoint with meters 1 and 3, and its page on a free port.
-  defp start!(dir) do
+  defp start!(dir, allow \\ []) do
     name = :"status_#{System.unique_integer([:positive])}"
 
     opts = [
@@ -40,7 +40,8 @@ defmodule Alavi.Status.WebTest do
     ]
 
     start_supervised!({Status, opts})
-    port = {Web, web(name, dir)} |> start_supervised!() |> web_port()
+    web = Keyword.put(web(name, dir), :allow, allow)
+    port = {Web, web} |> start_supervised!() |> web_port()
     :ok = eventually!(fn -> Status.read(name).buffer != nil end)
     {name, port}
   end
@@ -64,7 +65,16 @@ defmodule Alavi.Status.WebTest do
     host = if host == :default, do: "127.0.0.1:#{port}", else: host
     host_line = if host, do: "Host: #{host}\r\n", else: ""
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+    exchange(socket, method, path, host_line, more)
+  end
 
+  # The same from one address to another, both this machine's own.
+  defp request_between(from, to, port, host) do
+    {:ok, socket} = :gen_tcp.connect(to, port, [:binary, active: false, ip: from])
+    exchange(socket, "GET", "/status.json", "Host: #{host}\r\n", [])
+  end
+
+  defp exchange(socket, method, path, host_line, more) do
     more = Enum.map(more, fn {name, value} -> "#{name}: #{value}\r\n" end)
     head = ["#{method} #{path} HTTP/1.1\r\n", host_line, more, "Connection: close\r\n\r\n"]
     :ok = :gen_tcp.send(socket, head)
@@ -418,6 +428,34 @@ defmodule Alavi.Status.WebTest do
       :ok = :gen_tcp.send(socket, "GET /status.json HTTP/1.0\r\n\r\n")
       assert "HTTP/1.0 403 " <> rest = recv_all(socket, "")
       refute rest =~ "endpoints"
+    end
+
+    @other {127, 0, 0, 2}
+    @stranger {127, 0, 0, 3}
+
+    test "another machine is answered only if allowed, at this machine's address or name",
+         %{tmp_dir: dir} do
+      {_status, port} = start!(dir, [@other])
+      {:ok, name} = :inet.gethostname()
+      name = name |> to_string() |> String.downcase()
+
+      for host <- ["127.0.0.2", name, name <> ".local"] do
+        assert {200, _, _} = request_between(@other, @other, port, "#{host}:#{port}")
+      end
+
+      for host <- ["localhost:#{port}", "evil.example:#{port}", name] do
+        assert {421, _, _} = request_between(@other, @other, port, host)
+      end
+
+      assert {200, _, _} = request(port, "GET", "/")
+      assert {403, _, body} = request_between(@stranger, @other, port, "127.0.0.2:#{port}")
+      assert body =~ "127.0.0.3 is not in this collector's status.allow"
+      refute body =~ "endpoints"
+    end
+
+    test "with none allowed, no address but 127.0.0.1 listens", %{tmp_dir: dir} do
+      {_status, port} = start!(dir)
+      assert {:error, :econnrefused} = :gen_tcp.connect(@other, port, [])
     end
 
     test "a method other than GET or HEAD gets 405", %{tmp_dir: dir} do

@@ -238,12 +238,13 @@ endpoint its last rounds and failures, per meter when it is next due
 raw-bytes lines, the buffer's backlog, the uplink's last and next attempt, the
 clock, the release version and the settings (never the token). It is replaced whole (a temporary file renamed
 over it), and the recent history in it is lost on restart: the log and the
-buffer are the record. Settings files of `schema_version` 1 or 2 are refused,
-saying what to add: version 2 added `status`, version 3 `clock.ntp_servers`.
+buffer are the record. Settings files of `schema_version` 1 to 3 are refused,
+saying what to add: version 2 added `status`, version 3 `clock.ntp_servers`,
+version 4 `status.allow`.
 
-The same is shown as a page, on the collector's own PC only: open
-`http://127.0.0.1:8502/` (or `http://localhost:8502/`; the port is
-`status.port` in the settings) in a browser there. `/status.json` is the same
+The same is shown as a page: open `http://localhost:8502/` (the port is
+`status.port` in the settings) in a browser on the collector's own PC, or, on
+a machine whose address is in `status.allow`, `http://<the PC's address>:8502/`. `/status.json` is the same
 data as the file. The first page is a **search for a meter**: by its serial or
 three characters or more of it, its endpoint's IP address or whole numbers of
 it, its unit ID, or several of these (`.18 u5` is unit 5 at an address with 18
@@ -281,11 +282,14 @@ What it does not do: starting and stopping a live view is the only thing it
 can do, and that only reads. There is no other control: no settings editing,
 no "poll now", nothing written to a meter. A request to start or stop must
 come from the page itself (its `Origin`, and a token in the page, new at each
-start); a page loaded before the collector last started must be reloaded. It
-listens on 127.0.0.1 only, set in the code: no setting makes it
-reachable from the network, and a request whose `Host` is not
-`127.0.0.1:<port>` or `localhost:<port>` is refused, so another web page the
-browser opens cannot read it. It never shows the token. It shows register
+start); a page loaded before the collector last started must be reloaded. With
+`status.allow` empty it listens on 127.0.0.1 only. With private IPv4 addresses
+in it, it listens on the network and answers those machines too, and refuses
+every other. There is no login and no TLS: whoever holds an allowed address
+sees every page and may start a live view, so admit the same addresses, and no
+others, in the PC's firewall. A request whose `Host` is not the PC's address
+or name (or `localhost`, on the PC) with the port is refused, so another web
+page the browser opens cannot read it. It never shows the token. It shows register
 values as read, never consumption or cost, and keeps nothing beyond the recent
 history in memory. If `status.port` is already in use, the error is logged and
 the collector runs on without the page; `status.json` is still written.
@@ -293,7 +297,7 @@ the collector runs on without the page; `status.json` is still written.
 ## No other listening ports
 
 A collector only connects outwards; its one listener is the status page, on
-127.0.0.1 (above). Its release runs with Erlang distribution off (`rel/env.sh.eex`, `rel/env.bat.eex`) and starts no epmd.
+127.0.0.1 unless `status.allow` names other machines (above). Its release runs with Erlang distribution off (`rel/env.sh.eex`, `rel/env.bat.eex`) and starts no epmd.
 The Windows service is the exception: erlsrv always runs a named node, so
 `rel/vm.args.eex` adds `-dist_listen false -start_epmd false`, which keep any
 node from listening or starting epmd.

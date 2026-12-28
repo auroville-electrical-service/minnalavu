@@ -91,10 +91,10 @@ defmodule Alavi.SettingsTest do
     end
 
     test "a document that is not an object, or of another version, is rejected" do
-      assert {:error, "expected a JSON object with schema_version 3"} = Settings.parse([])
+      assert {:error, "expected a JSON object with schema_version 4"} = Settings.parse([])
 
-      assert {:error, "unsupported settings schema_version 4"} =
-               Settings.parse(%{example() | "schema_version" => 4})
+      assert {:error, "unsupported settings schema_version 5"} =
+               Settings.parse(%{example() | "schema_version" => 5})
     end
 
     test "a file of an earlier version is refused with what each later version added" do
@@ -103,13 +103,43 @@ defmodule Alavi.SettingsTest do
       assert message =~ "schema_version 1"
       assert message =~ ~s("status": {"port")
       assert message =~ ~s("ntp_servers")
-      assert message =~ "set schema_version to 3"
+      assert message =~ "set schema_version to 4"
 
       {_, v2} = pop_in(%{example() | "schema_version" => 2}, ["clock", "ntp_servers"])
       assert {:error, message} = Settings.parse(v2)
       assert message =~ "schema_version 2"
-      refute message =~ ~s("status")
+      refute message =~ ~s("status": {"port")
       assert message =~ ~s("ntp_servers")
+
+      {_, v3} = pop_in(%{example() | "schema_version" => 3}, ["status", "allow"])
+      assert {:error, message} = Settings.parse(v3)
+      refute message =~ ~s("ntp_servers")
+      assert message =~ ~s("status": {"allow")
+    end
+
+    test "the allowed addresses are private IPv4 addresses, which may be none" do
+      parse = &Settings.parse(put_in(example(), ["status", "allow"], &1))
+
+      assert {:ok, %Settings{status: %{allow: []}}} = parse.([])
+
+      assert {:ok,
+              %Settings{status: %{allow: [{192, 168, 1, 20}, {10, 0, 0, 1}, {172, 31, 0, 1}]}}} =
+               parse.(["192.168.1.20", "10.0.0.1", "172.31.0.1"])
+
+      for bad <- [
+            "192.168.1.20",
+            ["8.8.8.8"],
+            ["172.32.0.1"],
+            ["0.0.0.0"],
+            ["192.168.1"],
+            ["192.168.1.0/24"],
+            ["fd00::1"],
+            ["pc.local"],
+            [1],
+            nil
+          ] do
+        assert {:error, "status.allow must be a list of private" <> _} = parse.(bad)
+      end
     end
 
     test "the NTP servers are a list of names or addresses, which may be empty" do
@@ -142,6 +172,7 @@ defmodule Alavi.SettingsTest do
       shown = Settings.shown(settings)
 
       assert {"status.port", 8502} in shown
+      assert {"status.allow", ""} in shown
       assert {"clock.ntp_servers", "pool.ntp.org"} in shown
       assert {"buffer.dir", "C:\\alavi\\buffer"} in shown
       refute Enum.any?(shown, fn {key, _value} -> key == "server.token" end)

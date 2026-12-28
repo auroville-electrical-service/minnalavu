@@ -7,8 +7,8 @@ defmodule Alavi.Status.Supervisor do
   collector goes on without a status. Should it not start at all, that is
   logged and it returns `:ignore`, so the collector still starts.
 
-  `port` is the status page's, from the settings' `status.port`; the server
-  binds 127.0.0.1 whatever it is (`Alavi.Status.Web`). `viewer` names the
+  `port` and `allow` are the status page's, from the settings' `status`
+  (`Alavi.Status.Web`). `viewer` names the
   holder, and `pollers` the `Alavi.Pollers` whose meters the page may watch.
   """
 
@@ -23,6 +23,7 @@ defmodule Alavi.Status.Supervisor do
   @type option ::
           {:status, [Status.option()]}
           | {:port, :inet.port_number()}
+          | {:allow, [:inet.ip4_address()]}
           | {:viewer, atom()}
           | {:pollers, atom()}
           | {:name, atom()}
@@ -50,6 +51,7 @@ defmodule Alavi.Status.Supervisor do
     do: [
       status: Status.options(settings, config, version),
       port: settings.status.port,
+      allow: settings.status.allow,
       viewer: Viewer,
       pollers: Pollers,
       name: __MODULE__
@@ -63,6 +65,7 @@ defmodule Alavi.Status.Supervisor do
 
     web = [
       port: Keyword.fetch!(opts, :port),
+      allow: Keyword.fetch!(opts, :allow),
       status: Keyword.fetch!(status, :name),
       viewer: viewer,
       pollers: Keyword.fetch!(opts, :pollers),

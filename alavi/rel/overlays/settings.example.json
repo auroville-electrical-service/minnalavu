@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "polling_config": "C:\\alavi\\polling.json",
   "profiles_dir": "C:\\alavi\\profiles",
   "buffer": {
@@ -31,6 +31,7 @@
     "ntp_servers": ["pool.ntp.org"]
   },
   "status": {
-    "port": 8502
+    "port": 8502,
+    "allow": []
   }
 }

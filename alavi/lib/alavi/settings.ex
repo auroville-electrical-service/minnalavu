@@ -3,10 +3,10 @@ defmodule Alavi.Settings do
   A release's settings: one JSON file, `settings.json` in the release root,
   read once at startup by `config/runtime.exs`.
 
-  ## Document, schema version 3
+  ## Document, schema version 4
 
       {
-        "schema_version": 3,
+        "schema_version": 4,
         "polling_config": "C:\\\\alavi\\\\polling.json",
         "profiles_dir": "C:\\\\alavi\\\\profiles",
         "buffer": {"dir": "C:\\\\alavi\\\\buffer", "max_bytes": 2000000000, "max_batch_events": 1000},
@@ -15,7 +15,7 @@ defmodule Alavi.Settings do
         "log": {"dir": "C:\\\\alavi\\\\log", "max_file_bytes": 10000000, "max_files": 10},
         "raw_bytes_log": {"max_frame_bytes": 64, "max_lines": 10, "window_ms": 60000},
         "clock": {"refresh_ms": 300000, "ntp_servers": ["pool.ntp.org"]},
-        "status": {"port": 8502}
+        "status": {"port": 8502, "allow": []}
       }
 
   - `server.url`: the server's base URL (PostgREST's root), `https://` only;
@@ -33,11 +33,13 @@ defmodule Alavi.Settings do
   - `clock.ntp_servers`: the NTP servers the clock is measured against
     (`Alavi.Clock.Check`), names or addresses, asked in this order; an empty
     list turns the checks off;
-  - `status.port`: the port of the status page, which listens on 127.0.0.1
-    only, whatever this says.
+  - `status.port`: the port of the status page;
+  - `status.allow`: the private IPv4 addresses of the other machines that may
+    open the status page (`Alavi.Status.Web`). With none, it listens on
+    127.0.0.1 only.
 
-  Version 2 added `status`, version 3 `clock.ntp_servers`; a file of an
-  earlier version is refused with a message saying what to add.
+  Version 2 added `status`, version 3 `clock.ntp_servers`, version 4
+  `status.allow`; a file of an earlier version is refused with a message saying what to add.
 
   Paths are taken as written; in JSON a backslash is written `\\\\`, or use
   `/`. Whether the files exist is checked by `Alavi.Collector.load/2`, not here.
@@ -76,13 +78,14 @@ defmodule Alavi.Settings do
           log: log(),
           raw_bytes_log: Alavi.Poller.RawLog.limits(),
           clock: %{refresh_ms: pos_integer(), ntp_servers: [String.t()]},
-          status: %{port: :inet.port_number()}
+          status: %{port: :inet.port_number(), allow: [:inet.ip4_address()]}
         }
 
   # What each version after the first added, for a file of an earlier one.
   @added [
-    ~s|the "status": {"port": ...} section (the status page's port, on 127.0.0.1)|,
-    ~s|"clock": {"ntp_servers": [...]} (the NTP servers to check the clock against; [] for none)|
+    ~s|the "status": {"port": ...} section (the status page's port)|,
+    ~s|"clock": {"ntp_servers": [...]} (the NTP servers to check the clock against; [] for none)|,
+    ~s|"status": {"allow": [...]} (the other machines' addresses that may open the status page; [] for none)|
   ]
 
   @keys ~w(schema_version polling_config profiles_dir
@@ -91,7 +94,7 @@ defmodule Alavi.Settings do
            uplink.idle_ms uplink.timeout_ms uplink.backoff_ms.min uplink.backoff_ms.max
            log.dir log.max_file_bytes log.max_files
            raw_bytes_log.max_frame_bytes raw_bytes_log.max_lines raw_bytes_log.window_ms
-           clock.refresh_ms clock.ntp_servers status.port)
+           clock.refresh_ms clock.ntp_servers status.port status.allow)
 
   # contract: test/alavi/settings_test.exs "load/1"
   @spec load(Path.t()) :: {:ok, t()} | {:error, String.t()}
@@ -107,7 +110,7 @@ defmodule Alavi.Settings do
 
   # contract: test/alavi/settings_test.exs "parse/1"
   @spec parse(term()) :: {:ok, t()} | {:error, String.t()}
-  def parse(%{"schema_version" => 3} = json) do
+  def parse(%{"schema_version" => 4} = json) do
     flat = flatten(json)
 
     with {:ok, fields} <- parse_all(flat),
@@ -116,16 +119,16 @@ defmodule Alavi.Settings do
     end
   end
 
-  def parse(%{"schema_version" => version}) when version in [1, 2],
+  def parse(%{"schema_version" => version}) when version in [1, 2, 3],
     do:
       {:error,
        "settings schema_version #{version} is no longer read: add " <>
-         Enum.join(Enum.drop(@added, version - 1), " and ") <> ", and set schema_version to 3"}
+         Enum.join(Enum.drop(@added, version - 1), " and ") <> ", and set schema_version to 4"}
 
   def parse(%{"schema_version" => version}),
     do: {:error, "unsupported settings schema_version #{inspect(version)}"}
 
-  def parse(_json), do: {:error, "expected a JSON object with schema_version 3"}
+  def parse(_json), do: {:error, "expected a JSON object with schema_version 4"}
 
   # The settings the status page may show, listed rather than the secrets
   # left out, so a setting added later stays off the page until it is named
@@ -138,7 +141,7 @@ defmodule Alavi.Settings do
     log.dir log.max_file_bytes log.max_files
     raw_bytes_log.max_frame_bytes raw_bytes_log.max_lines raw_bytes_log.window_ms
     clock.refresh_ms clock.ntp_servers
-    status.port
+    status.port status.allow
   )
 
   # contract: test/alavi/settings_test.exs "shown/1"
@@ -151,7 +154,8 @@ defmodule Alavi.Settings do
     settings
     |> Map.from_struct()
     |> flatten()
-    |> Map.put("schema_version", 3)
+    |> Map.put("schema_version", 4)
+    |> Map.update!("status.allow", fn allow -> Enum.map(allow, &:inet.ntoa/1) end)
     |> Map.take(@shown)
     |> Enum.map(fn
       {key, list} when is_list(list) -> {key, Enum.join(list, ", ")}
@@ -261,8 +265,32 @@ defmodule Alavi.Settings do
 
   defp status(flat) do
     with {:ok, port} <- Fields.integer(flat, "status.port", 1..65_535),
-         do: {:ok, %{port: port}}
+         {:ok, allow} <- allow(flat, "status.allow"),
+         do: {:ok, %{port: port, allow: allow}}
   end
+
+  defp allow(flat, key) do
+    with {:ok, list} when is_list(list) <- Map.fetch(flat, key),
+         addresses = Enum.map(list, &private_address/1),
+         false <- :error in addresses do
+      {:ok, addresses}
+    else
+      _ ->
+        {:error,
+         "#{key} must be a list of private IPv4 addresses, as 192.168.1.20 (empty for none)"}
+    end
+  end
+
+  defp private_address(text) when is_binary(text) do
+    case text |> String.to_charlist() |> :inet.parse_ipv4strict_address() do
+      {:ok, {10, _, _, _} = address} -> address
+      {:ok, {172, b, _, _} = address} when b in 16..31 -> address
+      {:ok, {192, 168, _, _} = address} -> address
+      _ -> :error
+    end
+  end
+
+  defp private_address(_other), do: :error
 
   defp ordered(min, max, _key) when min <= max, do: :ok
   defp ordered(_min, _max, key), do: {:error, "#{key}.min must not exceed #{key}.max"}

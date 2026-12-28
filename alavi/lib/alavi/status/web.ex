@@ -2,9 +2,11 @@ defmodule Alavi.Status.Web do
   @refresh_s 5
 
   @moduledoc """
-  The status page's HTTP server, on OTP's `:httpd`. It binds 127.0.0.1 here,
-  in code, whatever the settings say, so the page is never reachable from
-  the network: only the port is configured.
+  The status page's HTTP server, on OTP's `:httpd`. It answers this machine,
+  and the machines whose addresses are in `allow`; any other gets 403. With
+  none allowed it binds 127.0.0.1, and the network cannot reach it. There is no
+  login and no TLS, so whoever holds an allowed address sees every page and may
+  start a watch: the host's firewall should admit the same addresses only.
 
   `GET /` is the home page (`Alavi.Status.HomePage`), and `GET /?q=<words>` the
   same with the meters found. `GET /collector` is the collector's state in full
@@ -19,8 +21,9 @@ defmodule Alavi.Status.Web do
   `POST /watch/<id>/stop` ends it. A `POST` must come from this site (its
   `Origin`) and carry the token in the page, new at each start, or it gets 403.
 
-  `HEAD` of any page answers the same headers. A `Host` other than `127.0.0.1:<port>` or
-  `localhost:<port>` gets 421, against DNS rebinding; another method 405;
+  `HEAD` of any page answers the same headers. A `Host` other than the address the
+  request came in on, this machine's name (alone or in `.local`), or `localhost`
+  for 127.0.0.1, with the port, gets 421, against DNS rebinding; another method 405;
   another path 404; a status that does not answer, 503.
 
   If the server cannot start (the port taken, say), that is logged and it is
@@ -50,12 +53,13 @@ defmodule Alavi.Status.Web do
   @script_csp @csp ++ ~c"; script-src 'self'; connect-src 'self'"
 
   @typedoc """
-  `status`: the `Alavi.Status` to read; `viewer`: the `Alavi.Live.Viewer`
+  `allow`: the other machines that may ask; `status`: the `Alavi.Status` to read; `viewer`: the `Alavi.Live.Viewer`
   that holds the watches, of the meters of `pollers`; `root`: an existing
   directory, which httpd requires and never serves.
   """
   @type option ::
           {:port, :inet.port_number()}
+          | {:allow, [:inet.ip4_address()]}
           | {:status, GenServer.server()}
           | {:viewer, GenServer.name()}
           | {:pollers, Supervisor.supervisor()}
@@ -77,7 +81,7 @@ defmodule Alavi.Status.Web do
 
       {:error, reason} ->
         Logger.error(
-          "alavi status: the status page cannot listen on 127.0.0.1:#{port} " <>
+          "alavi status: the status page cannot listen on #{:inet.ntoa(bind(opts))}:#{port} " <>
             "(#{inspect(reason)}); collecting goes on without it, and status.json is " <>
             "still written. Free the port or set another status.port, then restart."
         )
@@ -91,7 +95,7 @@ defmodule Alavi.Status.Web do
 
     [
       port: port,
-      bind_address: @loopback,
+      bind_address: bind(opts),
       ipfamily: :inet,
       server_name: ~c"localhost",
       server_root: root,
@@ -100,6 +104,8 @@ defmodule Alavi.Status.Web do
       server_tokens: :none,
       max_body_size: 1_024,
       logger: [error: :alavi_status],
+      alavi_names: own_names(),
+      alavi_allow: [@loopback | Keyword.fetch!(opts, :allow)],
       alavi_status: Keyword.fetch!(opts, :status),
       alavi_viewer: Keyword.fetch!(opts, :viewer),
       alavi_pollers: Keyword.fetch!(opts, :pollers),
@@ -107,11 +113,30 @@ defmodule Alavi.Status.Web do
     ]
   end
 
+  # Browsers send a host name in lowercase.
+  defp own_names do
+    {:ok, name} = :inet.gethostname()
+    name = name |> to_string() |> String.downcase()
+    [name, name <> ".local"]
+  end
+
+  defp bind(opts), do: if(Keyword.fetch!(opts, :allow) == [], do: @loopback, else: {0, 0, 0, 0})
+
   @doc false
   # httpd's module callback.
   @spec unquote(:do)(tuple()) :: {:proceed, [{:response, {:response, list(), binary()}}]}
-  def unquote(:do)(mod(config_db: db, method: method, request_uri: uri, parsed_header: headers)) do
+  def unquote(:do)(
+        mod(
+          config_db: db,
+          socket: socket,
+          method: method,
+          request_uri: uri,
+          parsed_header: headers
+        )
+      ) do
     request = %{
+      from: :inet.peername(socket),
+      at: :inet.sockname(socket),
       method: to_string(method),
       path: to_string(uri),
       hosts: header(headers, ~c"host"),
@@ -120,7 +145,8 @@ defmodule Alavi.Status.Web do
     }
 
     site = %{
-      port: :httpd_util.lookup(db, :port),
+      allow: :httpd_util.lookup(db, :alavi_allow),
+      names: :httpd_util.lookup(db, :alavi_names),
       status: :httpd_util.lookup(db, :alavi_status),
       viewer: :httpd_util.lookup(db, :alavi_viewer),
       pollers: :httpd_util.lookup(db, :alavi_pollers),
@@ -134,7 +160,8 @@ defmodule Alavi.Status.Web do
   defp header(headers, name), do: for({^name, value} <- headers, do: to_string(value))
 
   defp respond(request, site) do
-    with :ok <- host(request.hosts, site.port),
+    with :ok <- allowed(request.from, site.allow),
+         :ok <- host(request.hosts, request.at, site.names),
          {:ok, allowed, handle} <- route(request.path),
          :ok <- method(request.method, allowed),
          :ok <- asked_by_page(request, allowed, site.token),
@@ -146,13 +173,26 @@ defmodule Alavi.Status.Web do
     end
   end
 
-  defp host(hosts, port) do
-    if hosts in [["127.0.0.1:#{port}"], ["localhost:#{port}"]],
+  defp allowed({:ok, {address, _port}}, allow) do
+    if address in allow,
       do: :ok,
       else:
-        {:error, 421,
-         "Open this page as http://127.0.0.1:#{port}/ or http://localhost:#{port}/\n", []}
+        {:error, 403,
+         "Refused: #{:inet.ntoa(address)} is not in this collector's status.allow setting.\n", []}
   end
+
+  defp allowed({:error, _closed}, _allow), do: {:error, 403, "Refused.\n", []}
+
+  defp host(hosts, {:ok, {address, port}}, own_names) do
+    here = to_string(:inet.ntoa(address))
+    names = if address == @loopback, do: [here, "localhost"], else: [here | own_names]
+
+    if hosts in Enum.map(names, &["#{&1}:#{port}"]),
+      do: :ok,
+      else: {:error, 421, "Open this page as http://#{here}:#{port}/\n", []}
+  end
+
+  defp host(_hosts, {:error, _closed}, _own_names), do: {:error, 421, "Refused.\n", []}
 
   defp method(method, :get) when method in ["GET", "HEAD"], do: :ok
   defp method("POST", :post), do: :ok
