@@ -14,10 +14,18 @@ The host's SSH shell eats `$` and nested quotes. Send PowerShell through
 Copy files with `scp '<pc>:C:/alavi/log/alavi.log' data/…` (forward slashes).
 What comes off the host goes into the gitignored `data/`.
 
+The link can drop for a minute at a time. `pcps` then exits 255 instead of
+hanging, and a read can simply be run again. After a drop during a change, look
+at what the host did before repeating it. Print captured output with
+`printf '%s\n'`: zsh's `echo` turns the `\a` and `\c` of a Windows path into
+control characters and cuts the text.
+
 ## Running a long job
 
-A job that must outlive the SSH session runs as a scheduled task with
-`-LogonType S4U`: no window, and it goes on after SSH ends. With
+An install, and any job that must outlive the SSH session, runs as a scheduled
+task, never in the session itself: a drop halfway through `upgrade.ps1 -Apply`
+could leave the host with no collector. `-LogonType S4U` gives it
+no window, and it goes on after SSH ends. With
 `Interactive` it opens a `cmd` window on the host's desktop, and closing that
 kills the job.
 
@@ -27,7 +35,23 @@ kills the job.
     Register-ScheduledTask -TaskName '<name>' -Action $a -Principal $p -Settings $s
     Start-ScheduledTask -TaskName '<name>'
 
-Remove the task once it has finished.
+Then poll it with short `pcps` calls: `(Get-ScheduledTask -TaskName '<name>').State`
+is `Ready` once it has ended, `(Get-ScheduledTaskInfo -TaskName '<name>').LastTaskResult`
+is its exit code, and `<out>` holds what it said. Remove the task once it has
+finished.
+
+## Upgrading
+
+1. Pull, then build as `upgrade.ps1`'s header says. Check the build's own exit
+   code, and don't pipe it into `Select-Object -First`, which kills it early.
+2. If the release needs new settings, write them to a file with
+   `settings.json`'s ACL (it holds the token) and pass it as `-Settings`.
+3. Run `upgrade.ps1` dry, over `pcps`.
+4. Run it with `-Apply` as a task (above), the principal with
+   `-RunLevel Highest`, its action
+   `cmd.exe /c powershell -NoProfile -ExecutionPolicy Bypass -File <src>\alavi\rel\windows\upgrade.ps1 ... -Apply > <out> 2>&1`.
+5. Read `<out>`, then check as in *After a change*. Remove the task and the
+   settings file of step 2.
 
 ## What lives where
 
@@ -72,6 +96,16 @@ boundary, then stops the service. Dry run first:
 
 Settings are read at start, so a settings change takes effect only after
 this. Upgrades go through `upgrade.ps1` beside it, which does the same stop.
+
+## A change in the registry
+
+The collector learns of one only from the answer to an upload, so it can take
+until the next round that has something to send: with every meter read, that is
+the next poll. `next_due_at` in `status.json` says when. Before using an
+endpoint taken off the collector (`polled_by_other_system`), check that
+`status.json` says so, or no longer lists it, and that the host has no
+connection to it (`Get-NetTCPConnection -RemoteAddress <endpoint>`). A restart
+keeps the last config served.
 
 ## Upgrading across a buffer format change
 

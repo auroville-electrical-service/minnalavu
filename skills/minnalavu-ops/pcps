@@ -7,7 +7,9 @@ set -euo pipefail
 # Run a PowerShell script, read from stdin, on a Windows collector host over
 # SSH. The script goes as -EncodedCommand (UTF-16LE, base64), so neither the
 # local shell nor the remote one rewrites its $ signs or quotes. The host's
-# progress records (CLIXML) are dropped from the output.
+# progress records (CLIXML) are dropped from the output. It gives up, with
+# ssh's 255, on a host that does not answer in 8 s or a link silent for 15 s:
+# run it again, or run what must not be cut as a task (collector-host.md).
 #   skills/minnalavu-ops/pcps <ssh-alias> <<'EOF'
 #   Get-Service alavi_alavi
 #   EOF
@@ -17,5 +19,6 @@ if (($# != 1)); then
 fi
 enc=$(iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n')
 # shellcheck disable=SC2029 # the encoded script is meant to expand here
-ssh "$1" "powershell -NoProfile -NonInteractive -EncodedCommand $enc" 2>&1 |
+ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
+  "$1" "powershell -NoProfile -NonInteractive -EncodedCommand $enc" 2>&1 |
   grep -v -e '^#< CLIXML' -e '^<Objs '
