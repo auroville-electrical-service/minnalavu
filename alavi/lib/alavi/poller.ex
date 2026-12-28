@@ -60,9 +60,11 @@ defmodule Alavi.Poller do
   second, ranked below rounds and reads on demand. Its samples go to the
   process that asked and nowhere else: nothing to the sink, and its requests
   are not in the latency counts, which are sent. Each of its requests is made
-  once, for the next is a second away. It never runs beside a copy: a night's copy
-  ends it, and one under way refuses it, so that no operator's request can
-  cost a copy its connection, and with it an open selector session.
+  once, for the next is a second away, but for one the gateway answers with
+  exception 0A or 0B, which is sent once more at once. It never runs beside a
+  copy: a night's copy ends it, and one under way refuses it, so that no
+  operator's request can cost a copy its connection, and with it an open
+  selector session.
 
   A poller retired (`retire/2`) starts no more rounds, and stops once the job
   under way and the reads on demand already queued are done: at a round
@@ -694,6 +696,8 @@ defmodule Alavi.Poller do
        when kind in [:copy, :restore],
        do: endpoint.retries
 
+  # Some gateways answer a watched meter's read with 0B every few seconds.
+  defp gateway_retries(%{job: %Job{kind: :watch}}), do: 1
   defp gateway_retries(_state), do: 0
 
   defp for_job(%{client: %Client{} = client} = state),

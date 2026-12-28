@@ -1,11 +1,15 @@
 defmodule Alavi.Live.Watch do
+  @reopen_after 3
+
   @moduledoc """
   One operator's live view of one meter, as its poller runs it
   (`Alavi.Poller.watch/3`): a step opens the meter (its identity, its power
   unit setting, its software name where a block depends on it, and its setup),
-  then each step reads the live blocks. After a miss the next step opens the
-  meter again, so no values are shown for a meter whose identity was read
-  before an outage.
+  then each step reads the live blocks. The next step opens the meter again
+  after a miss with no reply, or #{@reopen_after} exceptions in a row, so no
+  values are shown for a meter whose identity was read before an outage. A
+  single exception, which some gateways send every few seconds, is no outage,
+  and opening takes seconds of reads.
 
   A meter that is not what its profile says, or whose powers are in another
   unit than the map gives, ends the watch: its values would be shown wrong.
@@ -26,11 +30,12 @@ defmodule Alavi.Live.Watch do
   (`keep/2`), and how long it lasts however often it is.
   """
   @type limits :: %{every_ms: pos_integer(), keep_ms: pos_integer(), limit_ms: pos_integer()}
-  @typedoc "What opening the meter found."
+  @typedoc "What opening the meter found, and the misses in a row since."
   @type opened :: %{
           seen: Identity.observed(),
           setup: %{String.t() => Decimal.t() | Live.code() | nil},
-          blocks: [Live.block()]
+          blocks: [Live.block()],
+          misses: non_neg_integer()
         }
   @type t :: %__MODULE__{
           ref: reference(),
@@ -112,26 +117,36 @@ defmodule Alavi.Live.Watch do
     case open(watch, state, io) do
       {{:ok, opened}, state} -> {%{watch | phase: {:open, opened}}, nil, state}
       {{:ended, why}, state} -> {%{watch | phase: {:ended, {:refused, why}}}, nil, state}
-      {{:error, reason}, state} -> missed(watch, reason, state, io)
+      {{:error, reason}, state} -> {watch, missed(reason, io), state}
     end
   end
 
   def step(%__MODULE__{phase: {:open, opened}} = watch, state, io) do
     case blocks(watch, opened.blocks, state, io) do
-      {{:ok, words}, state} -> {watch, {:sample, sample(watch, opened, words, io)}, state}
-      {{:error, reason}, state} -> missed(watch, reason, state, io)
+      {{:ok, words}, state} ->
+        watch = %{watch | phase: {:open, %{opened | misses: 0}}}
+        {watch, {:sample, sample(watch, opened, words, io)}, state}
+
+      {{:error, reason}, state} ->
+        {%{watch | phase: after_miss(opened, reason)}, missed(reason, io), state}
     end
   end
 
-  defp missed(watch, reason, state, io),
-    do: {%{watch | phase: :opening}, {:missed, reason, io.clock.()}, state}
+  defp after_miss(%{misses: n} = opened, {:exception, _code}) when n + 1 < @reopen_after,
+    do: {:open, %{opened | misses: n + 1}}
+
+  defp after_miss(_opened, _reason), do: :opening
+
+  defp missed(reason, io), do: {:missed, reason, io.clock.()}
 
   defp open(%{live: live} = watch, state, io) do
     with {{:ok, seen}, state} <- identity(watch, state, io),
          {:ok, state} <- power_unit(watch, state, io),
          {{:ok, software}, state} <- software(watch, state, io),
          {{:ok, setup}, state} <- setup(watch, state, io),
-         do: {{:ok, %{seen: seen, setup: setup, blocks: Live.blocks(live, software)}}, state}
+         do:
+           {{:ok, %{seen: seen, setup: setup, blocks: Live.blocks(live, software), misses: 0}},
+            state}
   end
 
   defp identity(watch, state, io) do

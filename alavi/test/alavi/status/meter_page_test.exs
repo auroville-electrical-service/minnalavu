@@ -7,8 +7,10 @@ defmodule Alavi.Status.MeterPageTest do
 
   @hostile "<script>alert(1)</script>"
 
-  defp look(event, age_ms \\ 400),
-    do: MeterPage.look(%{profile: "elite_440", event: event, age_ms: age_ms})
+  defp look(event, age_ms \\ 400, last \\ nil) do
+    last = if match?({:sample, _}, event), do: {elem(event, 1), age_ms}, else: last
+    MeterPage.look(%{profile: "elite_440", event: event, age_ms: age_ms, sample: last})
+  end
 
   defp sample(serial \\ "SIM-1") do
     {:ok, live} = Maps.fetch("elite_440")
@@ -65,11 +67,12 @@ defmodule Alavi.Status.MeterPageTest do
       refute html =~ "<script"
     end
 
-    test "old values are not shown: the line is in use, or the meter slow" do
+    test "old values are greyed, with their age: the line is in use, or the meter slow" do
       assert %{over: false, html: html} = look(sample(), 3_001)
       assert html =~ "In use by the collector"
       assert html =~ "3.0 s old"
-      refute html =~ "231.5"
+      assert html =~ ~s|<div class="live old">|
+      assert html =~ "231.5"
       assert look(:none).html =~ "Opening the meter"
     end
 
@@ -82,12 +85,29 @@ defmodule Alavi.Status.MeterPageTest do
       assert look({:missed, {:exception, 6}, at}).html =~ "refused the read (6)"
     end
 
+    test "after a miss the last values stay, greyed with their age once they are old" do
+      {:sample, last} = sample()
+      missed = {:missed, {:exception, 11}, ~U[2026-12-27 06:00:00Z]}
+      fresh = look(missed, 400, {last, 2_000}).html
+      assert fresh =~ ~s|<div class="live"><p><span class="ok">Read 2.0 s ago|
+      assert fresh =~ "231.5"
+
+      old = look(missed, 400, {last, 4_000}).html
+      assert old =~ ~s|<div class="live old">|
+      assert old =~ "refused the read (11)</span>, 0.4 s ago. Still trying."
+      assert old =~ "The last values are 4.0 s old."
+      assert old =~ "231.5"
+    end
+
     test "every way a watch ends is over, and says why" do
       for why <- [:stopped, :not_kept, :limit, :copying, :retiring, :poller_down] do
         assert %{over: true, html: ~s|<p><span class="warn">Stopped| <> _} = look({:ended, why})
       end
 
-      assert %{over: true, html: html} = look({:ended, {:refused, "power unit #{@hostile}"}})
+      {:sample, last} = sample()
+      refused = {:ended, {:refused, "power unit #{@hostile}"}}
+      assert %{over: true, html: html} = look(refused, 400, {last, 1_000})
+      refute html =~ "231.5"
       assert html =~ "the values could be wrong: power unit &lt;script&gt;"
     end
   end

@@ -21,6 +21,7 @@ defmodule Alavi.Status.Html do
   .live th:first-child{min-width:190px}
   .live td{min-width:90px;text-align:right;font-variant-numeric:tabular-nums}
   .live td:first-child{text-align:left}
+  .old table{opacity:.45}
   input{font:inherit;padding:4px 8px;margin-right:8px;width:22em;max-width:100%}
   button{font:inherit;padding:4px 14px;margin-right:8px}
   """

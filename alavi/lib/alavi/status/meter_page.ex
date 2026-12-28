@@ -4,9 +4,10 @@ defmodule Alavi.Status.MeterPage do
   @moduledoc """
   The page of one meter, where an operator starts and stops a watch of its
   live values, and what the page shows of a watch each second: the values
-  and their age, or why there are none. Values older than #{@stale_ms} ms are
-  not shown. Below them, what the collector last read from the meter for its
-  own rounds, as it was when the page was loaded.
+  and their age. Values older than #{@stale_ms} ms are greyed, under why there are
+  no newer ones; a watch that is over shows none. Below them, what the
+  collector last read from the meter for its own rounds, as it was when the
+  page was loaded.
 
   The page's script, `live.js` beside this file, is compiled in.
   """
@@ -112,13 +113,24 @@ defmodule Alavi.Status.MeterPage do
   def look(%{event: event} = look),
     do: %{over: match?({:ended, _}, event), html: IO.iodata_to_binary(shown(look))}
 
-  defp shown(%{event: {:sample, sample}, age_ms: age, profile: profile}) when age <= @stale_ms do
+  defp shown(%{event: {:ended, why}}), do: ["<p>", warn(ended(why)), "</p>"]
+  defp shown(%{sample: nil} = look), do: ["<p>", why_none(look), "</p>"]
+
+  defp shown(%{sample: {sample, age}, profile: profile}) when age <= @stale_ms,
+    do: screen("live", ok("Read #{seconds(age)} s ago"), profile, sample)
+
+  defp shown(%{sample: {sample, age}, profile: profile} = look) do
+    why = [why_none(look), text(" The last values are #{seconds(age)} s old.")]
+    screen("live old", why, profile, sample)
+  end
+
+  defp screen(class, heading, profile, sample) do
     screen = Screen.new(profile, sample)
     {heads, texts} = Enum.unzip(screen.meter)
 
     [
-      ~s|<div class="live"><p>|,
-      ok("Read #{seconds(age)} s ago"),
+      ~s|<div class="#{class}"><p>|,
+      heading,
       "</p>",
       table(Enum.map(heads, &text/1), [Enum.map(texts, &text/1)]),
       Enum.map(screen.tables, &values/1),
@@ -126,15 +138,11 @@ defmodule Alavi.Status.MeterPage do
     ]
   end
 
-  defp shown(%{event: {:sample, _sample}, age_ms: age}),
-    do: waiting("The last values are #{seconds(age)} s old.")
+  defp why_none(%{event: :none}), do: [waiting(), text(" Opening the meter.")]
+  defp why_none(%{event: {:sample, _sample}}), do: waiting()
 
-  defp shown(%{event: :none}), do: waiting("Opening the meter.")
-
-  defp shown(%{event: {:missed, reason, _at}, age_ms: age}),
-    do: ["<p>", missed(reason), text(", #{seconds(age)} s ago. Still trying."), "</p>"]
-
-  defp shown(%{event: {:ended, why}}), do: ["<p>", warn(ended(why)), "</p>"]
+  defp why_none(%{event: {:missed, reason, _at}, age_ms: age}),
+    do: [missed(reason), text(", #{seconds(age)} s ago. Still trying.")]
 
   defp missed({:exception, code}), do: bad("The meter or its gateway refused the read (#{code})")
 
@@ -143,12 +151,10 @@ defmodule Alavi.Status.MeterPage do
     [bad("Not answering"), text(" (#{reason}#{if detail, do: ": " <> detail})")]
   end
 
-  defp waiting(what) do
+  defp waiting do
     [
-      "<p>",
       warn("In use by the collector"),
-      text(" for its own reading, or the meter is slow to answer. #{what}"),
-      "</p>"
+      text(" for its own reading, or the meter is slow to answer.")
     ]
   end
 

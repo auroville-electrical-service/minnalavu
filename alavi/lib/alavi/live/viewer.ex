@@ -20,7 +20,8 @@ defmodule Alavi.Live.Viewer do
   @type id :: String.t()
   @type endpoint :: {String.t(), :inet.port_number()}
   @typedoc """
-  The watch's last event, and how long ago it came. `:poller_down`: the
+  The watch's last event, and how long ago it came; `sample`, its last sample,
+  whatever came after it, and how long ago that came. `:poller_down`: the
   poller crashed, and the watch with it.
   """
   @type look :: %{
@@ -30,7 +31,8 @@ defmodule Alavi.Live.Viewer do
             | {:sample, Sample.t()}
             | {:missed, term(), DateTime.t()}
             | {:ended, Watch.ended() | :poller_down},
-          age_ms: non_neg_integer()
+          age_ms: non_neg_integer(),
+          sample: {Sample.t(), non_neg_integer()} | nil
         }
   @type refusal ::
           :not_running
@@ -101,8 +103,9 @@ defmodule Alavi.Live.Viewer do
     :exit, _reason -> {:error, :not_running}
   end
 
-  # `last`: each watch's last event and when, by its ref; its first may come
-  # before it is held. `held`: what `watch/4` gave, by ID.
+  # `last`: each watch's last event and last sample, and when each came, by
+  # its ref; its first may come before it is held. `held`: what `watch/4`
+  # gave, by ID.
   @impl true
   def init([]), do: {:ok, %{last: %{}, held: %{}}}
 
@@ -111,16 +114,14 @@ defmodule Alavi.Live.Viewer do
     id = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
     monitor = Process.monitor(poller)
     held = %{ref: ref, endpoint: endpoint, profile: profile, monitor: monitor}
-    state = %{state | last: Map.put_new(state.last, ref, {:none, now()})}
+    state = %{state | last: Map.put_new(state.last, ref, %{event: :none, at: now(), sample: nil})}
     {:reply, id, put_in(state.held[id], held)}
   end
 
   def handle_call({:look, id}, _from, state) do
     case state.held do
       %{^id => held} ->
-        {event, at} = Map.fetch!(state.last, held.ref)
-        look = %{profile: held.profile, event: event, age_ms: now() - at}
-        {:reply, {:ok, held, look}, state}
+        {:reply, {:ok, held, look_at(held, Map.fetch!(state.last, held.ref), now())}, state}
 
       _ ->
         {:reply, :error, state}
@@ -143,18 +144,28 @@ defmodule Alavi.Live.Viewer do
     {:noreply, %{state | held: held, last: Map.delete(state.last, ref)}}
   end
 
+  defp look_at(held, %{event: event, at: at, sample: sample}, now) do
+    aged = with {sample, sampled_at} <- sample, do: {sample, now - sampled_at}
+    %{profile: held.profile, event: event, age_ms: now - at, sample: aged}
+  end
+
   # A poller that stops as told ends its watch first, and that is the reason to show.
   defp down(state, ref) do
     case state.last[ref] do
-      {{:ended, _why}, _at} -> state
+      %{event: {:ended, _why}} -> state
       _ -> told(state, ref, {:ended, :poller_down})
     end
   end
 
   defp told(state, ref, event) do
     if match?({:ended, _}, event), do: Process.send_after(self(), {:forget, ref}, @forget_ms)
-    put_in(state.last[ref], {event, now()})
+    at = now()
+    put_in(state.last[ref], %{event: event, at: at, sample: sampled(event, at, state.last[ref])})
   end
+
+  defp sampled({:sample, sample}, at, _last), do: {sample, at}
+  defp sampled(_event, _at, %{sample: sample}), do: sample
+  defp sampled(_event, _at, nil), do: nil
 
   defp now, do: System.monotonic_time(:millisecond)
 end

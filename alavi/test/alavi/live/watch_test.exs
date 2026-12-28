@@ -3,6 +3,7 @@ defmodule Alavi.Live.WatchTest do
 
   import Alavi.PollerCase
 
+  alias Alavi.Live
   alias Alavi.Live.{Maps, Sample, Watch}
   alias Alavi.{Poller, Pollers, Reading}
   alias Simulator.Meter
@@ -150,6 +151,32 @@ defmodule Alavi.Live.WatchTest do
       assert %Sample{serial: "SIM-9"} = sample!(ref)
     end
 
+    test "a read the gateway answers with 0B is sent again at once, and is no miss" do
+      %{sim: sim, poller: poller} = watched!()
+      assert {:ok, ref} = Poller.watch(poller, 1, self())
+      sample!(ref)
+      Simulator.faults(sim, gateway_misses: %{first_block() => 1})
+      for _ <- 1..5, do: assert({:sample, _} = next!(ref))
+    end
+
+    test "after a lone 0B miss the meter is not opened again; after three in a row it is" do
+      %{sim: sim, poller: poller} = watched!()
+      assert {:ok, ref} = Poller.watch(poller, 1, self())
+      sample!(ref)
+      # Shown only once the meter is opened again.
+      Simulator.identify(sim, 1, :serial, "SIM-9")
+
+      # Each miss is two requests.
+      Simulator.faults(sim, gateway_misses: %{first_block() => 2})
+      assert {:missed, {:exception, 0x0B}, _at} = missed!(ref)
+      assert {:sample, %Sample{serial: "SIM-1"}} = next!(ref)
+
+      Simulator.faults(sim, gateway_misses: %{first_block() => 6})
+      assert {:missed, {:exception, 0x0B}, _at} = missed!(ref)
+      for _ <- 1..2, do: assert({:missed, {:exception, 0x0B}, _at} = next!(ref))
+      assert {:sample, %Sample{serial: "SIM-9"}} = next!(ref)
+    end
+
     test "a request is made once: a busy meter is missed without waiting out the retries" do
       %{sim: sim, poller: poller} = watched!(endpoint: %{"busy_backoff_ms" => 5_000})
       assert {:ok, ref} = Poller.watch(poller, 1, self())
@@ -262,6 +289,12 @@ defmodule Alavi.Live.WatchTest do
       assert Watch.due(watch, {:sample, nil}, 100, 1_500) == 1_500
       assert Watch.due(watch, {:missed, :timeout, nil}, 100, 1_500) == 2_500
     end
+  end
+
+  defp first_block do
+    {:ok, live} = Maps.fetch("elite_440")
+    [%{address: address} | _] = Live.blocks(live, nil)
+    {1, address}
   end
 
   defp missed!(ref) do

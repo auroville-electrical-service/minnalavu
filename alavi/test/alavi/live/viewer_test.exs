@@ -61,18 +61,22 @@ defmodule Alavi.Live.ViewerTest do
   end
 
   describe "look/3" do
-    test "gives the last event and its age, and :error for a watch not known" do
+    test "gives the last event and the last sample, each with its age, and :error for a watch not known" do
       c = start!()
       Simulator.live(c.sim, 1, "voltage_l1", Decimal.new("231.5"))
       id = watch!(c)
       :ok = eventually!(fn -> match?({:sample, _}, event(c, id)) end)
       {:ok, look} = Viewer.look(c.viewer, c.pollers, id)
       assert %{profile: "elite_440", event: {:sample, %Sample{} = sample}, age_ms: age} = look
+      assert look.sample == {sample, age}
       assert sample.values["voltage_l1"] == Decimal.new("231.5")
       assert age in 0..2_000
 
       Simulator.faults(c.sim, silent_units: [1])
       :ok = eventually!(fn -> match?({:missed, :timeout, _}, event(c, id)) end)
+      {:ok, missed} = Viewer.look(c.viewer, c.pollers, id)
+      assert {%Sample{serial: "SIM-1"}, since} = missed.sample
+      assert since > missed.age_ms
       assert Viewer.look(c.viewer, c.pollers, "unknown") == :error
     end
 
