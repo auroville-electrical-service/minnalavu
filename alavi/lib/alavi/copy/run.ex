@@ -203,6 +203,11 @@ defmodule Alavi.Copy.Run do
   def outcome(%__MODULE__{stop: nil}), do: :done
   def outcome(%__MODULE__{stop: why}), do: why
 
+  # contract: test/alavi/copy/run_test.exs "again/2"
+  @doc "Whether the run, once done, leaves nothing of its night's copy to do."
+  @spec complete?(t()) :: boolean()
+  def complete?(%__MODULE__{left: left} = run), do: outcome(run) == :done and left == []
+
   defp halted({:visit, _meter}), do: :done
   defp halted({:open, visit}), do: {:end_visit, visit}
   defp halted({:scan, visit, scope}), do: {:close, %{visit | stores: []}, scope}

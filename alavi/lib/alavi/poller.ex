@@ -46,7 +46,10 @@ defmodule Alavi.Poller do
   the same night: after the meter's `retry_ms`, then after twice as long each
   time; after `retry_ms` each time while the endpoint is not reached. When the
   window closes the copy stops at an entry boundary, its session closed, and the next night's resumes from the progress kept
-  on disk, in `copied/` under the selectors directory. Fills it keeps
+  on disk, in `copied/` under the selectors directory. When a pass ended with
+  nothing left to copy again is kept there too (`Alavi.Copy.LastPass`), so that
+  a poller started again in the same window, with the same units and profile
+  versions, starts no second one. Fills it keeps
   (`fill/2`) ride the next night's copy, and each meter and store a fill
   finishes is not copied for it again. Once a day, with the
   firmware names, each meter's clock is read and recorded beside ours.
@@ -109,7 +112,7 @@ defmodule Alavi.Poller do
   }
 
   alias Alavi.Config.{CopyWindow, Endpoint, Meter}
-  alias Alavi.Copy.{Copier, Fill, Run}
+  alias Alavi.Copy.{Copier, Fill, LastPass, Run}
   alias Alavi.Live.{Maps, Watch}
   alias Alavi.Modbus.Client
   alias Alavi.Poller.{Job, Latency, Names, Outage, Policy, RawLog, Schedule}
@@ -389,9 +392,25 @@ defmodule Alavi.Poller do
       retiring: nil
     }
 
-    state = %{state | due: Schedule.start(endpoint.meters, clocks(state))}
+    state = %{
+      state
+      | due: Schedule.start(endpoint.meters, clocks(state)),
+        copy_done_at: last_pass(state)
+    }
+
     scheduled(state)
     {:ok, owed_at_start(state, now), {:continue, :poll}}
+  end
+
+  defp last_pass(%{endpoint: %Endpoint{copy: false}}), do: nil
+
+  defp last_pass(%{endpoint: endpoint} = state) do
+    LastPass.ended_at(
+      state.copies_dir,
+      endpoint_ref(endpoint),
+      endpoint.meters,
+      local_now(state)
+    )
   end
 
   defp owed_at_start(state, now) do
@@ -777,6 +796,8 @@ defmodule Alavi.Poller do
 
   defp done(%{job: %Job{kind: :copy, copy: run}} = state) do
     outcome = Run.outcome(run)
+    ended_at = local_now(state)
+    if Run.complete?(run), do: keep_pass(state, ended_at)
     Status.copy(state.status, endpoint_ref(state.endpoint), {:finished, outcome})
 
     unless outcome == :unreachable and Outage.down?(state.outage),
@@ -785,7 +806,7 @@ defmodule Alavi.Poller do
     latency(state)
 
     fills = filled(state.fills, run.filled)
-    copy_left(%{state | job: nil, copy_done_at: local_now(state), fills: fills}, run)
+    copy_left(%{state | job: nil, copy_done_at: ended_at, fills: fills}, run)
   end
 
   defp done(%{job: %Job{kind: :watch, watch: watch}} = state) do
@@ -805,6 +826,21 @@ defmodule Alavi.Poller do
     nudge(state.uplink)
     send(pid, {:alavi_read, ref, events})
     %{state | job: nil}
+  end
+
+  # All of the endpoint's meters, though a run may be over only what an earlier
+  # one left: what that one did not leave, it copied.
+  defp keep_pass(%{endpoint: endpoint} = state, at) do
+    case LastPass.save(state.copies_dir, endpoint_ref(endpoint), endpoint.meters, at) do
+      :ok ->
+        :ok
+
+      {:error, {:file, reason}} ->
+        Logger.warning(
+          "alavi poller #{label(state)}: the copy's end not kept, " <>
+            "so a restart in this window copies again: #{:file.format_error(reason)}"
+        )
+    end
   end
 
   defp filled(fills, finished) do

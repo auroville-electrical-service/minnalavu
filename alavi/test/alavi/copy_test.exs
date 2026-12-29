@@ -64,7 +64,7 @@ defmodule Alavi.CopyTest do
       Map.merge(%{"copy" => true, "interval_ms" => 60_000}, Keyword.get(opts, :endpoint, %{}))
 
     document = Map.put(document([endpoint(port, "tcp", units, changes)]), "copy_window", window())
-    {:ok, config} = Config.parse(document, profiles())
+    {:ok, config} = Config.parse(document, Keyword.get(opts, :profiles, profiles()))
 
     pollers =
       start_supervised!(
@@ -891,6 +891,173 @@ defmodule Alavi.CopyTest do
 
       assert length(Enum.uniq_by(history, &{&1.meter_time, &1.register_key})) == 6 * 8
       assert Store.owed(ctx.tmp_dir, endpoint) == :none
+    end
+  end
+
+  describe "a restart in the window" do
+    # A stopped collector's pollers, then a new one's, on the same files.
+    defp restart!(ctx, %{port: port}, units, clock, opts \\ []) do
+      :ok = stop_supervised(Alavi.Pollers)
+      flush()
+      start_at!(ctx, port, units, clock, opts)
+      assert_received {:pollers, pollers}
+      pollers
+    end
+
+    defp flush do
+      receive do
+        _any -> flush()
+      after
+        0 -> :ok
+      end
+    end
+
+    # A poller queues the copy due before it answers any call, and refuses a
+    # watch while one is queued.
+    defp copying?(pollers, %{host: host, port: port}) do
+      case Pollers.watch(pollers, {host, port}, 1, self()) do
+        {:error, :copying} -> true
+        {:ok, _ref} -> false
+      end
+    end
+
+    defp pass_path(ctx, %{port: port}),
+      do: Path.join([ctx.tmp_dir, "copied", "127.0.0.1_#{port}.pass"])
+
+    # The fills finished once the window next opens, of one kept now; none is copied before.
+    defp filled_next_night(agent, pollers, endpoint, id) do
+      now = Agent.get(agent, & &1)
+      from = midnight(Date.add(today(), -400))
+      expires = DateTime.add(now, 2, :day)
+      fill = Fill.new(id, ["SIM-1"], [:history], from, midnight(today()), expires)
+
+      refute copying?(pollers, endpoint)
+      assert Pollers.fill(pollers, {endpoint.host, endpoint.port}, fill) == :ok
+      flush()
+      move!(agent, DateTime.add(now, 60))
+      refute_receive {:"$gen_cast", {:copy, _endpoint, _event}}, 200
+
+      move!(agent, DateTime.add(now, 1, :day))
+      {:done, events} = night!()
+      for {:fill_result, result} <- events, do: result.request_id
+    end
+
+    test "after a finished pass starts none until the window next opens; a fill that comes " <>
+           "after it rides that one, as with no restart",
+         ctx do
+      {agent, clock} = clock!()
+      units = [meter(1, "elite_440")]
+      {_sim, endpoint} = start!(ctx, [meter_440(days: 1)], units, clock)
+      {:done, _events} = night!()
+
+      pollers = restart!(ctx, endpoint, units, clock, recheck_ms: 20)
+      assert filled_next_night(agent, pollers, endpoint, "restarted") == ["restarted"]
+      assert filled_next_night(agent, pollers, endpoint, "not") == ["not"]
+    end
+
+    test "after a pass stopped, cut or that left a store copies again", ctx do
+      {_agent, clock} = clock!()
+      units = [meter(1, "elite_440")]
+      {sim, endpoint} = start!(ctx, [meter_440(days: 1)], units, clock)
+      assert_received {:pollers, pollers}
+
+      {:partial, _events} = night!(stop_after: 1)
+      :ok = Pollers.stop(pollers, 5_000)
+      {:retiring, _events} = night!()
+      Simulator.faults(sim, dropped_requests: [{1, 807}])
+      pollers = restart!(ctx, endpoint, units, clock)
+      assert copying?(pollers, endpoint)
+      {:fault, _events} = night!()
+
+      Simulator.clear_faults(sim)
+      Simulator.faults(sim, unanswered: [{{1, 519}, 3}])
+      # Its copy waits for the restore the cut one left.
+      restart!(ctx, endpoint, units, clock)
+      {:done, _events} = night!()
+
+      pollers = restart!(ctx, endpoint, units, clock)
+      assert copying?(pollers, endpoint)
+      {:done, _events} = night!()
+      refute endpoint |> then(&restart!(ctx, &1, units, clock)) |> copying?(endpoint)
+    end
+
+    test "after the retry of what a pass left finishes starts none, the retry being of one " <>
+           "meter of two",
+         ctx do
+      {_agent, clock} = clock!()
+      second = 2 |> Meter.new(Simulator.Profile.load!("elite_440")) |> Meter.stores(days: 1)
+      units = [meter(1, "elite_440"), meter(2, "elite_440")]
+      opts = [recheck_ms: 50, endpoint: %{"retry_ms" => 500}]
+      {sim, endpoint} = start!(ctx, [meter_440(days: 1), second], units, clock, offline: true)
+      Simulator.faults(sim, unanswered: [{{1, 519}, 3}])
+      Simulator.online(sim)
+      restart!(ctx, endpoint, units, clock, opts)
+
+      {:done, _first} = night!()
+      refute File.exists?(pass_path(ctx, endpoint))
+      {:done, retried} = night!()
+      assert retried |> stored(:history) |> Enum.map(& &1.unit_id) |> Enum.uniq() == [1]
+
+      refute endpoint |> then(&restart!(ctx, &1, units, clock)) |> copying?(endpoint)
+    end
+
+    test "with a unit added, or a profile's version changed, copies again", ctx do
+      {_agent, clock} = clock!()
+      second = 2 |> Meter.new(Simulator.Profile.load!("elite_440")) |> Meter.stores(days: 1)
+      one = [meter(1, "elite_440")]
+      two = one ++ [meter(2, "elite_440")]
+      {_sim, endpoint} = start!(ctx, [meter_440(days: 1), second], one, clock)
+      {:done, _events} = night!()
+
+      pollers = restart!(ctx, endpoint, two, clock)
+      assert copying?(pollers, endpoint)
+      {:done, events} = night!()
+      assert events |> stored(:history) |> Enum.map(& &1.unit_id) |> Enum.uniq() == [2]
+
+      newer = Map.update!(profiles(), "elite_440", &%{&1 | version: &1.version + 1})
+      pollers = restart!(ctx, endpoint, two, clock, profiles: newer)
+      assert copying?(pollers, endpoint)
+    end
+
+    test "copies again when the pass kept is later than now, or does not read, which is logged",
+         ctx do
+      {agent, clock} = clock!()
+      units = [meter(1, "elite_440")]
+      move!(agent, DateTime.add(@night, 1_800))
+      {_sim, endpoint} = start!(ctx, [meter_440(days: 1)], units, clock)
+      {:done, _events} = night!()
+
+      move!(agent, @night)
+      assert endpoint |> then(&restart!(ctx, &1, units, clock)) |> copying?(endpoint)
+      {:done, _events} = night!()
+
+      File.write!(pass_path(ctx, endpoint), "{\"format\"")
+
+      log =
+        capture_log(fn ->
+          assert endpoint |> then(&restart!(ctx, &1, units, clock)) |> copying?(endpoint)
+        end)
+
+      assert log =~ "#{Path.basename(pass_path(ctx, endpoint))} does not read (not JSON)"
+    end
+
+    test "copies again when the pass's end could not be kept, which is logged and stops nothing",
+         ctx do
+      {agent, clock} = clock!()
+      units = [meter(1, "elite_440")]
+      {_sim, endpoint} = start!(ctx, [meter_440(days: 1)], units, clock, recheck_ms: 20)
+      # A directory where the file is to be written.
+      File.mkdir_p!(pass_path(ctx, endpoint) <> ".new")
+
+      log =
+        capture_log(fn ->
+          {:done, _events} = night!()
+          move!(agent, DateTime.add(@night, 1, :day))
+          {:done, _events} = night!()
+        end)
+
+      assert log_of(log, endpoint.port) =~ "the copy's end not kept"
+      assert endpoint |> then(&restart!(ctx, &1, units, clock)) |> copying?(endpoint)
     end
   end
 

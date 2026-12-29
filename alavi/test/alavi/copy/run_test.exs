@@ -74,5 +74,14 @@ defmodule Alavi.Copy.RunTest do
       assert Run.unreached(Run.again(left, []), :m1, [:history]).left == left
       assert Run.faulted(Run.new([:m1, :m2])).left == [m2: Stores.all()]
     end
+
+    test "complete once done with nothing left, not when stopped, cut or leaving a store" do
+      run = Run.new([:m1])
+      assert Run.complete?(Run.next_meter(run))
+      refute Run.complete?(Run.stop(run, :window))
+      refute Run.complete?(Run.cut(run))
+      refute Run.complete?(run |> Run.leave(:m1, [:history]) |> Run.next_meter())
+      assert Run.complete?(Run.next_meter(Run.again([m1: [:history]], [])))
+    end
   end
 end

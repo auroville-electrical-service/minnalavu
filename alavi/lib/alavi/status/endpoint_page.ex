@@ -130,7 +130,7 @@ defmodule Alavi.Status.EndpointPage do
     do: [warn("stopped, the poller retiring"), " at ", text(c.at)]
 
   defp copy_state(%{state: "faulted"} = c),
-    do: [bad("stopped, a restore owed"), " at ", text(c.at)]
+    do: [bad("cut short"), " at ", text(c.at)]
 
   defp copy_state(%{state: "unreachable"} = c),
     do: [bad("a meter not reached"), " at ", text(c.at), "; tried again after its retry interval"]

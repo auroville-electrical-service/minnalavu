@@ -46,7 +46,10 @@ defmodule Alavi.Status.EndpointPageTest do
       assert shown.({:at, 2, :history, :scanning, 1, 6}) =~ "slot 1 of 6"
       assert shown.({:finished, :done}) =~ "done for tonight</span> at 2026-11-14T10:00:00Z"
       assert shown.({:finished, :window}) =~ "the window closed</span>"
-      assert shown.({:finished, :fault}) =~ ~s|<span class="bad">stopped, a restore owed</span>|
+
+      assert shown.({:finished, :fault}) =~
+               ~s|<span class="bad">cut short</span> at 2026-11-14T10:00:00Z|
+
       assert shown.({:finished, :retiring}) =~ "the poller retiring</span>"
 
       assert shown.({:finished, :unreachable}) =~

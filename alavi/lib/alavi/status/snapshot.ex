@@ -145,8 +145,9 @@ defmodule Alavi.Status.Snapshot do
   `waiting` for the window; `scanning` a store's stamps (`entry` the slot
   count reached, `of` the entries held) or `copying` it (`entry` done `of`
   due), on `unit_id`; then how the night's copy ended: `done` for tonight,
-  `window_closed` or `retiring` before it was done, `faulted` with a restore
-  owed, `unreachable` with meters left to copy again once their retry is due. `not_finite` counts the quantities and intervals not sent for a NaN
+  `window_closed` or `retiring` before it was done, `faulted` when it was
+  cut short (`selectors` says whether a restore is still owed), `unreachable`
+  with meters left to copy again once their retry is due. `not_finite` counts the quantities and intervals not sent for a NaN
   under a supported mask bit, since start; `last_error` is the last meter's
   copy that failed.
   """

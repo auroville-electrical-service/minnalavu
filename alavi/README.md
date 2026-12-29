@@ -189,10 +189,14 @@ intervals the meter's clock has ended.
 How far each meter has got is kept per serial in
 `<buffer dir>/selectors/copied/<serial>.copied` (`Alavi.Copy.Progress`), saved after
 the entries it covers are in the buffer, so a crash copies an entry again
-at most once. A store that fails closes its session and the visit goes on
-to the next; the log names the slot, and the entry or day and parameter,
-the copy had reached. A read or selector write that the gateway answers
-with exception 0A or 0B is sent again, up to the endpoint's `retries`.
+at most once. When a pass ends with nothing left to copy again, its end is
+kept beside them, in `<host>_<port>.pass` (`Alavi.Copy.LastPass`), with the
+units and profile versions it covered: a collector restarted in the same
+window starts no second pass, unless those have changed. A store that fails
+closes its session and the visit goes on to the next; the log names the slot,
+and the entry or day and parameter, the copy had reached. A read or selector
+write that the gateway answers with exception 0A or 0B is sent again, up to
+the endpoint's `retries`.
 Stopping the collector (`stop.ps1`) ends a copy at an entry boundary with
 its session closed. A copy whose session could not be closed leaves a
 restore owed (above), and no copy starts until it is done.
