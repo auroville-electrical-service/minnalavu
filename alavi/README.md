@@ -115,6 +115,14 @@ shown in them. An invalid settings file stops startup before the log file is
 known, so that error goes to standard output (on Windows, see erlsrv's
 `-debugtype`). Dev and test log to the console.
 
+An endpoint that cannot be connected to is logged when it goes down, with the
+reason, once a day while it stays down, and when it connects again, with how
+long it was down and the failed tries by reason (`Alavi.Poller.Outage`). What
+cannot be done meanwhile (a copy, a names read, a selector restore tried
+again) is not logged each time; a restore owed is named in the line as it goes
+down and in each day's. The status page still shows the copy and the restore,
+and every missed read is recorded. A restart logs an endpoint still down as newly down.
+
 When an endpoint sends bytes that are not a usable reply (noise, a bad CRC, a
 stale transaction id, a reply that does not parse), they are logged in hex
 with the endpoint and unit, so a misbehaving device can be diagnosed from the
@@ -155,8 +163,9 @@ server only when they, or the serial or product code read with them, differ
 from the last sent for that endpoint and unit, and always the first after
 start. A name the meter does not give (blank, not printable, or exception 02,
 no such register) is sent as null; any other refusal fails the names read. A
-names read that fails is logged and tried again the next round; it is never a
-missed read, and readings never wait on it.
+names read that fails is logged (unless the endpoint is down, which has lines
+of its own: *Logs*) and tried again the next round; it is never a missed read,
+and readings never wait on it.
 
 A unit listed under an endpoint's `probe` has no profile yet: none of its
 registers is read. When the poller starts, and then daily, it is sent every

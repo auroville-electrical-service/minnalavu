@@ -68,6 +68,11 @@ defmodule Alavi.Poller do
   operator's request can cost a copy its connection, and with it an open
   selector session.
 
+  While the endpoint is down, its last connect having failed, the log gets
+  the lines of `Alavi.Poller.Outage`, and not one for each thing that then
+  cannot be done: a copy, a names read, or a restore tried again. The status
+  is still told of the copy and the restore, and the sink of each missed read.
+
   A poller retired (`retire/2`) starts no more rounds, and stops once the job
   under way and the reads on demand already queued are done: at a round
   boundary, never mid-round, and so never inside a selector session, which
@@ -107,7 +112,7 @@ defmodule Alavi.Poller do
   alias Alavi.Copy.{Copier, Fill, Run}
   alias Alavi.Live.{Maps, Watch}
   alias Alavi.Modbus.Client
-  alias Alavi.Poller.{Job, Latency, Names, Policy, RawLog, Schedule}
+  alias Alavi.Poller.{Job, Latency, Names, Outage, Policy, RawLog, Schedule}
   alias Alavi.Profile.{Firmware, Identity, Register}
   alias Alavi.Selectors.{Session, Store}
   alias Alavi.Uplink
@@ -356,6 +361,7 @@ defmodule Alavi.Poller do
       clock: clock,
       recheck_ms: recheck_ms,
       raw_log: raw_log,
+      outage: Outage.new("#{endpoint.host}:#{endpoint.port}"),
       client: nil,
       queue: [],
       job: nil,
@@ -772,7 +778,10 @@ defmodule Alavi.Poller do
   defp done(%{job: %Job{kind: :copy, copy: run}} = state) do
     outcome = Run.outcome(run)
     Status.copy(state.status, endpoint_ref(state.endpoint), {:finished, outcome})
-    Logger.info("alavi poller #{label(state)}: tonight's copy ended: #{outcome}")
+
+    unless outcome == :unreachable and Outage.down?(state.outage),
+      do: Logger.info("alavi poller #{label(state)}: tonight's copy ended: #{outcome}")
+
     latency(state)
 
     fills = filled(state.fills, run.filled)
@@ -822,10 +831,14 @@ defmodule Alavi.Poller do
     %{attempts: attempts, backoff: backoff} = state.restore
     attempts = attempts + 1
 
-    Logger.warning(
-      "alavi poller #{label(state)}: selector restore failed (attempt #{attempts}), " <>
-        "again in #{backoff} ms; polls go on: #{inspect(reason)}"
-    )
+    # The first is logged even so, for the endpoint may have gone down before the
+    # restore was owed, its line then not saying that one is.
+    unless attempts > 1 and out_of_reach?(state, reason) do
+      Logger.warning(
+        "alavi poller #{label(state)}: selector restore failed (attempt #{attempts}), " <>
+          "again in #{backoff} ms; polls go on: #{inspect(reason)}"
+      )
+    end
 
     Status.selectors(
       state.status,
@@ -841,6 +854,10 @@ defmodule Alavi.Poller do
     held = if match?({:unreachable, _}, reason), do: :connection, else: :backoff
     %{state | queue: Schedule.restore(state.queue, now() + backoff, held), restore: restore}
   end
+
+  # Whether `reason` is only what the outage's own lines already say.
+  defp out_of_reach?(state, {:unreachable, _}), do: Outage.down?(state.outage)
+  defp out_of_reach?(_state, _reason), do: false
 
   defp nudge(:none), do: :ok
   defp nudge(uplink), do: Uplink.nudge(uplink)
@@ -949,8 +966,10 @@ defmodule Alavi.Poller do
     end
   end
 
-  defp not_read(state, meter, reason),
-    do: warn(state, meter, "firmware names not read, again next round: #{inspect(reason)}")
+  defp not_read(state, meter, reason) do
+    unless out_of_reach?(state, reason),
+      do: warn(state, meter, "firmware names not read, again next round: #{inspect(reason)}")
+  end
 
   defp firmware_read(state, meter, seen, results) do
     names = Map.new(results, fn {name, result} -> {name, name(state, meter, name, result)} end)
@@ -1406,14 +1425,16 @@ defmodule Alavi.Poller do
 
     case result do
       {:ok, client} ->
-        {:ok, reconnected(for_job(%{state | client: client}))}
+        {lines, outage} = Outage.connected(state.outage, now())
+        Enum.each(lines, &Logger.info/1)
+        {:ok, reconnected(for_job(%{state | client: client, outage: outage}))}
 
       {:error, reason} ->
-        Logger.warning(
-          "alavi: cannot connect to #{endpoint.host}:#{endpoint.port}: #{inspect(reason)}"
-        )
-
-        {:error, reason, %{state | client: nil, job: Job.down(state.job, reason)}}
+        at = %{monotonic: now(), utc: state.clock.()}
+        {lines, outage} = Outage.failed(state.outage, reason, state.restore != nil, at)
+        Enum.each(lines, &Logger.warning/1)
+        job = Job.down(state.job, reason)
+        {:error, reason, %{state | client: nil, outage: outage, job: job}}
     end
   end
 

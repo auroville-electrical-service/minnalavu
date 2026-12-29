@@ -166,6 +166,35 @@ defmodule Alavi.PollerTest do
       await_unit!(1, &match?([%MissedRead{} | _], &1))
     end
 
+    test "an endpoint that goes down is logged once and once when it is back, with its tries, " <>
+           "while each round's missed reads are recorded" do
+      {sim, port} = start_sim!(:tcp)
+      :ok = Simulator.offline(sim)
+
+      {missed, log} =
+        with_log(fn ->
+          start_pollers!([endpoint(port, "tcp", [meter(1, "elite_440")], %{"interval_ms" => 10})])
+          first = for _ <- 1..3, do: recorded!()
+          :ok = Simulator.online(sim)
+          missed = first ++ missed_until_read([])
+          :ok = GenServer.stop(sim)
+          for _ <- 1..3, do: await_unit!(1, &match?([%MissedRead{} | _], &1))
+          missed
+        end)
+
+      down = "cannot connect to 127.0.0.1:#{port}: "
+
+      assert Enum.all?(missed, fn [first | rest] ->
+               match?(%MissedRead{reason: {:unreachable, _}, attempts: 1}, first) and rest != []
+             end)
+
+      assert [_up, first, second] = String.split(log_of(log, port), down)
+      assert first =~ ~r/^{:socket, :timeout}\n/
+      assert first =~ ~r/again after \d+ s, failed tries: #{length(missed)} {:socket, :timeout}\n/
+      assert second =~ "{:socket, :#{refused()}}"
+      refute second =~ "again after"
+    end
+
     test "a meter's own interval overrides its endpoint's" do
       {_sim, port} = start_sim!(:tcp)
 
@@ -583,12 +612,15 @@ defmodule Alavi.PollerTest do
         ])
 
       # The first connect times out; the retry 50 ms later waits out the backoff.
-      ExUnit.CaptureLog.capture_log(fn ->
-        Process.sleep(600)
-        started = System.monotonic_time(:millisecond)
-        assert Alavi.Pollers.stop(sup, 1_000) == :ok
-        assert System.monotonic_time(:millisecond) - started < 1_000
-      end)
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          Process.sleep(600)
+          started = System.monotonic_time(:millisecond)
+          assert Alavi.Pollers.stop(sup, 1_000) == :ok
+          assert System.monotonic_time(:millisecond) - started < 1_000
+        end)
+
+      refute log_of(log, port) =~ "connected to"
 
       assert Enum.all?(Alavi.Pollers.pollers(sup), fn {_id, child} -> not is_pid(child) end)
 
@@ -674,6 +706,14 @@ defmodule Alavi.PollerTest do
     else
       [%{endpoint: %{port: port}} | _] = recorded!(5_000)
       first_read_at(ports, Map.put_new(at, port, System.monotonic_time(:millisecond)))
+    end
+  end
+
+  # Unit 1's rounds, one list of events each, up to the first that reads.
+  defp missed_until_read(rounds) do
+    case recorded!() do
+      [%Reading{} | _] -> Enum.reverse(rounds)
+      missed -> missed_until_read([missed | rounds])
     end
   end
 

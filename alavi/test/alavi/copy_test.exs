@@ -55,13 +55,16 @@ defmodule Alavi.CopyTest do
 
   defp start!(ctx, meters, units, clock, opts \\ []) do
     {sim, port} = start_chain!(:tcp, meters)
+    if Keyword.get(opts, :offline, false), do: Simulator.offline(sim)
+    {sim, start_at!(ctx, port, units, clock, opts)}
+  end
 
+  defp start_at!(ctx, port, units, clock, opts) do
     changes =
       Map.merge(%{"copy" => true, "interval_ms" => 60_000}, Keyword.get(opts, :endpoint, %{}))
 
     document = Map.put(document([endpoint(port, "tcp", units, changes)]), "copy_window", window())
     {:ok, config} = Config.parse(document, profiles())
-    if Keyword.get(opts, :offline, false), do: Simulator.offline(sim)
 
     pollers =
       start_supervised!(
@@ -78,7 +81,7 @@ defmodule Alavi.CopyTest do
       )
 
     send(self(), {:pollers, pollers})
-    {sim, %{host: "127.0.0.1", port: port}}
+    %{host: "127.0.0.1", port: port}
   end
 
   defp meter_440(changes \\ []) do
@@ -514,11 +517,11 @@ defmodule Alavi.CopyTest do
     end
 
     test "an endpoint not reached when its copy starts is copied the same night, " <>
-           "once its retry is due and it answers",
+           "once its retry is due and it answers; the status is told, the log only that it is down",
          ctx do
       {_agent, clock} = clock!()
 
-      {sim, _endpoint} =
+      {sim, %{port: port} = endpoint} =
         start!(ctx, [meter_440()], [meter(1, "elite_440")], clock,
           offline: true,
           recheck_ms: 50,
@@ -529,6 +532,7 @@ defmodule Alavi.CopyTest do
         capture_log(fn ->
           {:unreachable, first} = night!()
           assert stored(first, :history) == []
+          assert_received {:"$gen_cast", {:copy, ^endpoint, {:error, 1, "{:unreachable, " <> _}}}
           Simulator.online(sim)
 
           {:done, second} = night!()
@@ -536,8 +540,33 @@ defmodule Alavi.CopyTest do
           assert keys(stored(second, :load_survey)) == Enum.sort(@survey_445)
         end)
 
-      assert log =~ "endpoint not reached, copied again in 500 ms"
+      log = log_of(log, port)
+      assert [_, _] = String.split(log, "cannot connect")
+      refute log =~ "endpoint not reached"
+      refute log =~ "copy ended: unreachable"
       refute log =~ "not copied:"
+      assert log =~ "again after"
+    end
+
+    test "an endpoint that takes the connection and closes it is not down: its copy not reached is logged",
+         ctx do
+      {_agent, clock} = clock!()
+      port = Alavi.ScriptedEndpoint.start!(List.duplicate(:closed, 10))
+
+      log =
+        capture_log(fn ->
+          start_at!(ctx, port, [meter(1, "elite_440")], clock, [])
+          {:unreachable, _events} = night!()
+          # The poller logs after it tells the status: once it answers, it has.
+          assert_received {:pollers, pollers}
+          [{_id, pid}] = Pollers.pollers(pollers)
+          Alavi.Poller.serials(pid)
+        end)
+
+      log = log_of(log, port)
+      assert log =~ "unit 1: endpoint not reached, copied again in 60000 ms: {:unreachable, "
+      assert log =~ "tonight's copy ended: unreachable"
+      refute log =~ "cannot connect"
     end
 
     for {key, read} <- [{"logger_type", 3}, {"energy_storage_type", 1}] do

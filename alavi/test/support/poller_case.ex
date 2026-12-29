@@ -156,6 +156,11 @@ defmodule Alavi.PollerCase do
     {sim, Simulator.port(sim)}
   end
 
+  @doc "Of a captured `log`, the lines naming `port`: the capture holds every running test's."
+  @spec log_of(String.t(), :inet.port_number()) :: String.t()
+  def log_of(log, port),
+    do: log |> String.split("\n") |> Enum.filter(&(&1 =~ ~r/:#{port}\b/)) |> Enum.join("\n")
+
   @doc "The next meter's events from the sink."
   @spec recorded!(timeout()) :: [Alavi.Sink.event()]
   def recorded!(timeout \\ 2_000) do

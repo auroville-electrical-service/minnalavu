@@ -43,13 +43,29 @@ finding only if their pattern changes:
 
 | Shape | Means |
 |---|---|
-| `cannot connect to …: {:socket, :timeout}` / `:econnrefused` | endpoint down or unpowered |
-| `copy … endpoint not reached, copied again in …` | the same, seen by the copier |
+| `cannot connect to …: {:socket, :timeout}` / `:econnrefused`, later `connected to … again after …` | an endpoint went down or lost power, and came back; logged once each, not per try |
+| `still cannot connect to …, down since …` | the same endpoint a day on, once a day |
+| `copy … endpoint not reached, copied again in …`, then `tonight's copy ended: unreachable` | the endpoint takes connections and closes them unanswered, or the poller was stopping; one that is down logs neither |
 | `copy … not copied: …`, then `units … copied again in …` | a copy the link or gateway failed; only what failed is tried again the same night, after twice as long each time |
 | `uplink: batch … not sent … :econnrefused` | no route to the store (no tunnel, store frozen) |
 | `no session opened, nothing written: {:moved, …}`, then `… taken as found, to be put back at …` | a selector another client moved: its store is refused until the selector has held one value for 24 hours. One refused for more than a few nights is a finding. |
 | `bytes skipped before the reply (stale transaction id)` | a late reply to an abandoned request, discarded |
-| `selector restore failed (attempt N) … :unreachable`, then `selectors restored and read back; nothing owed` | a put-back owed while the endpoint was down, settled when it returned. A restore that never settles is a finding. |
+| `a selector restore is owed`, `selector restore failed (attempt N) … :unreachable`, then `selectors restored and read back; nothing owed` | a put-back owed while the endpoint was down, settled when it returned. While it is down only the first try is logged, and the endpoint's own lines end in `; a selector restore is owed`. A restore that never settles is a finding. |
+
+The endpoints that go down and come back, in time order (`connected to` is
+`[info]`, so the grouping in §2 leaves it out):
+
+    grep -E 'cannot connect to|connected to .* again after' entries.txt
+
+An endpoint with a `cannot connect` line and no `connected to` after it is
+still down, unless the collector stopped or the polling config changed since:
+a new poller starts afresh, and logs an endpoint still down once more. The
+failed tries by reason, in the daily line and the last, tell an unpowered
+endpoint (`:timeout`) from one that refuses. Many short outages of one
+endpoint are a finding about its link or power.
+
+A log from before these lines has one `cannot connect to` per try, and the
+copier's `endpoint not reached` beside it.
 
 ## 4. Cross-check what is left
 

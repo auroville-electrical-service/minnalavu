@@ -42,6 +42,7 @@ defmodule Alavi.Copy.Copier do
   alias Alavi.Decode.Stored, as: Decode
   alias Alavi.{FillResult, MeterClockRead, Sink, Status, StoredEntry}
   alias Alavi.Modbus.{Client, Selector}
+  alias Alavi.Poller.Outage
   alias Alavi.Profile.{Identity, Stored}
   alias Alavi.Selectors.Session
 
@@ -73,6 +74,7 @@ defmodule Alavi.Copy.Copier do
           :clock => (-> DateTime.t()),
           :selectors_dir => Path.t(),
           :copies_dir => Path.t(),
+          :outage => Outage.t(),
           optional(atom()) => term()
         }
   @type read :: {1..247, :holding, 0..0xFFFF, 1..125}
@@ -792,11 +794,14 @@ defmodule Alavi.Copy.Copier do
   defp unreached(state, meter, why) do
     Status.copy(state.status, endpoint(state), {:error, meter.unit_id, inspect(why)})
 
-    warned(
-      state,
-      meter,
-      "endpoint not reached, copied again in #{meter.retry_ms} ms: #{inspect(why)}"
-    )
+    if Outage.down?(state.outage),
+      do: state,
+      else:
+        warned(
+          state,
+          meter,
+          "endpoint not reached, copied again in #{meter.retry_ms} ms: #{inspect(why)}"
+        )
   end
 
   defp warned(state, meter, message) do

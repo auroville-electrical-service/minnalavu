@@ -258,6 +258,24 @@ defmodule Alavi.Poller.FirmwareTest do
       assert log =~ "unit 1: firmware names not read, again next round: :timeout"
     end
 
+    test "names not read because the endpoint went down are not logged beside its going down" do
+      log =
+        capture_log(fn ->
+          # Unit 2 is silent: its timeouts are when the endpoint goes, unit 1 read, its names not.
+          {sim, _clock} =
+            poll!([sim_meter(1, "elite_440")], [meter(1, "elite_440"), meter(2, "elite_440")])
+
+          send(self(), {:port, Simulator.port(sim)})
+          assert_receive {:recorded, [%Reading{unit_id: 1} | _]}, 2_000
+          :ok = Simulator.offline(sim)
+          assert [{:recorded, [%MissedRead{unit_id: 2} | _]}] = round!()
+        end)
+
+      assert_received {:port, port}
+      assert log_of(log, port) =~ "cannot connect"
+      refute log_of(log, port) =~ "firmware names not read"
+    end
+
     test "names the sink refused are read and sent again next round" do
       capture_log(fn ->
         poll!([sim_meter(1, "elite_440")], [meter(1, "elite_440")],

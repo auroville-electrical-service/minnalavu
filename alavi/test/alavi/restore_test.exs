@@ -126,6 +126,30 @@ defmodule Alavi.RestoreTest do
       assert Store.left(dir, endpoint) == {:ok, %{{1, "elite_440", :history} => 1}}
     end
 
+    test "while the endpoint is down, the restore is said owed as it goes down and its first try " <>
+           "is logged, not each one after; the status has them all",
+         %{tmp_dir: dir} do
+      {sim, port} = start_sim!(:tcp)
+      :ok = Simulator.select(sim, 1, @history, 3)
+      :ok = Simulator.offline(sim)
+      owe!(dir, port)
+
+      log =
+        capture_log(fn ->
+          start!(port, dir)
+          for n <- 1..3, do: until!(&match?({:selectors, {:owed, _, ^n}}, &1))
+          Simulator.online(sim)
+          until!(&(&1 == {:selectors, :restored}))
+        end)
+
+      log = log_of(log, port)
+      assert log =~ ~r/cannot connect to .*: {:socket, :timeout}; a selector restore is owed/
+      assert [_, _] = String.split(log, "cannot connect")
+      assert [_, _] = String.split(log, "selector restore failed")
+      assert log =~ "selector restore failed (attempt 1)"
+      assert log =~ ~r/connected to .* again after .*selectors restored and read back/s
+    end
+
     test "an unreadable record stays owed with values unknown, faulted, and polls go on",
          %{tmp_dir: dir} do
       {_sim, port} = start_sim!(:tcp)
