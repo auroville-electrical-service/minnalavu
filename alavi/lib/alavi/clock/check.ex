@@ -8,6 +8,10 @@ defmodule Alavi.Clock.Check do
   stops at the first that answers; every query it sent is recorded, answered
   or not, so a server that never answers stays visible.
 
+  A check that no server answered is made again every `retry_ms` until one
+  answers, under the trigger of the check it repeats. A step or daily check
+  made meanwhile takes the retry's place, and is itself retried if it fails.
+
   A watch every `watch_ms` compares how far the OS clock (what
   `DateTime.utc_now/0` reads) moved with how far monotonic time did; a
   difference beyond `step_ms` is a step. A step is followed by a check, but
@@ -29,6 +33,7 @@ defmodule Alavi.Clock.Check do
   @watch_ms 60_000
   @step_ms 2_000
   @day_ms 24 * 60 * 60 * 1_000
+  @retry_ms 30 * 60 * 1_000
   @step_gap_ms 10 * 60 * 1_000
 
   @typedoc """
@@ -46,6 +51,7 @@ defmodule Alavi.Clock.Check do
           | {:watch_ms, pos_integer()}
           | {:step_ms, pos_integer()}
           | {:day_ms, pos_integer()}
+          | {:retry_ms, pos_integer()}
           | {:step_gap_ms, pos_integer()}
           | {:name, GenServer.name()}
 
@@ -65,6 +71,7 @@ defmodule Alavi.Clock.Check do
       watch_ms: @watch_ms,
       step_ms: @step_ms,
       day_ms: @day_ms,
+      retry_ms: @retry_ms,
       step_gap_ms: @step_gap_ms,
       name: __MODULE__
     ]
@@ -88,18 +95,18 @@ defmodule Alavi.Clock.Check do
     state =
       Map.new(
         [:servers, :port, :sink, :status, :clock, :monotonic] ++
-          [:timeout_ms, :watch_ms, :step_ms, :day_ms, :step_gap_ms],
+          [:timeout_ms, :watch_ms, :step_ms, :day_ms, :retry_ms, :step_gap_ms],
         &{&1, Keyword.fetch!(opts, &1)}
       )
 
-    {:ok, Map.merge(state, %{watched: nil, scheduled: nil, stepped: nil, pending: false}),
-     {:continue, :start}}
+    unset = %{watched: nil, scheduled: nil, stepped: nil, pending: false, failed: nil}
+    {:ok, Map.merge(state, unset), {:continue, :start}}
   end
 
   @impl true
   def handle_continue(:start, state) do
     now = sample(state)
-    state = check(%{state | watched: now, scheduled: now.monotonic}, :start)
+    state = check(%{state | watched: now, scheduled: now.monotonic}, :start, now.monotonic)
     Process.send_after(self(), :watch, state.watch_ms)
     {:noreply, state}
   end
@@ -109,7 +116,8 @@ defmodule Alavi.Clock.Check do
     Process.send_after(self(), :watch, state.watch_ms)
     now = sample(state)
     state = %{state | watched: now, pending: state.pending or stepped?(state, now)}
-    {:noreply, state |> after_step(now.monotonic) |> daily(now.monotonic)}
+
+    {:noreply, state |> after_step(now.monotonic) |> daily(now.monotonic) |> retry(now.monotonic)}
   end
 
   defp sample(state) do
@@ -130,22 +138,34 @@ defmodule Alavi.Clock.Check do
 
   defp after_step(%{pending: true, stepped: at} = state, now)
        when is_nil(at) or now - at >= state.step_gap_ms,
-       do: %{check(state, :step) | stepped: now, pending: false}
+       do: %{check(state, :step, now) | stepped: now, pending: false}
 
   defp after_step(state, _now), do: state
 
   defp daily(%{scheduled: at} = state, now) when now - at >= state.day_ms,
-    do: %{check(state, :daily) | scheduled: now}
+    do: %{check(state, :daily, now) | scheduled: now}
 
   defp daily(state, _now), do: state
 
-  defp check(state, trigger) do
+  # Runs last: a step or daily check in the same watch has renewed or cleared
+  # `failed`, so no retry follows it at once.
+  defp retry(%{failed: %{trigger: trigger, at: at}} = state, now)
+       when now - at >= state.retry_ms,
+       do: check(state, trigger, now)
+
+  defp retry(state, _now), do: state
+
+  defp check(state, trigger, now) do
     checks = ask(state.servers, trigger, state, [])
     Enum.each(checks, &log/1)
     keep(state, checks)
-    Status.clock_check(state.status, List.last(checks))
-    state
+    last = List.last(checks)
+    Status.clock_check(state.status, last)
+    %{state | failed: failed(last, now)}
   end
+
+  defp failed(%ClockCheck{outcome: {:answered, _}}, _now), do: nil
+  defp failed(%ClockCheck{trigger: trigger}, now), do: %{trigger: trigger, at: now}
 
   defp ask([], _trigger, _state, done), do: Enum.reverse(done)
 

@@ -207,11 +207,12 @@ sends one SNTP query to each of `clock.ntp_servers` in turn (UDP port 123,
 outbound only), stopping at the first that answers, at start, every 24 h of
 monotonic time, and after the clock steps (the OS clock and monotonic time
 disagreeing by more than 2 s across a 60 s watch; at most one such check per
-10 min). Each query, answered or not (timed out, unreachable, kiss-o'-death,
-invalid), goes to the server in the batch's `clock_checks` with its four
-times as measured; offsets are the store's to compute. An empty
-`clock.ntp_servers` turns the checks off. The status page shows the last
-check and the offset it implies, for display only.
+10 min). While no server answers, the check is made again every 30 min. Each
+query, answered or not (timed out, unreachable, kiss-o'-death, invalid), goes
+to the server in the batch's `clock_checks` with its four times as measured;
+offsets are the store's to compute. An empty `clock.ntp_servers` turns the
+checks off. The status page shows the last check and the offset it implies, for
+display only.
 
 ## Clock trial
 

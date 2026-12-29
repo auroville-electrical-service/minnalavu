@@ -48,12 +48,24 @@ defmodule Alavi.Clock.CheckTest do
       watch_ms: 10,
       step_ms: 2_000,
       day_ms: 1_000_000_000,
+      retry_ms: 500_000_000,
       step_gap_ms: 600_000
     ]
 
     start_supervised!({Check, Keyword.merge(defaults, opts)})
     agent
   end
+
+  # Drops every request until `answer!/1`.
+  defp silent_server! do
+    {:ok, agent} = Agent.start_link(fn -> fn _ -> :drop end end)
+    {agent, FakeNtp.start!(fn request -> Agent.get(agent, & &1).(request) end)}
+  end
+
+  # Longer than an unanswered query's timeout_ms, after which it is recorded.
+  @silent_ms 250
+
+  defp answer!(server), do: Agent.update(server, fn _ -> answer() end)
 
   defp recorded! do
     assert_receive {:recorded, checks}, 1_000
@@ -189,6 +201,72 @@ defmodule Alavi.Clock.CheckTest do
       assert [%{trigger: :daily}] = recorded!()
     end
 
+    test "a check no server answered is made again every retry_ms until one answers" do
+      {server, port} = silent_server!()
+      agent = start!(["127.0.0.1", "127.0.0.1"], port, retry_ms: 5_000)
+      assert [%{trigger: :start}, %{trigger: :start}] = recorded!()
+
+      advance(agent, 4_999, 4_999)
+      refute_receive {:recorded, _}, @silent_ms
+
+      advance(agent, 1, 1)
+
+      assert [%{trigger: :start, outcome: :timeout}, %{trigger: :start, outcome: :timeout}] =
+               recorded!()
+
+      answer!(server)
+      advance(agent, 5_000, 5_000)
+      assert [%{trigger: :start, outcome: {:answered, _}}] = recorded!()
+
+      advance(agent, 5_000, 5_000)
+      refute_receive {:recorded, _}, @silent_ms
+    end
+
+    test "a daily check due with a retry is made instead of it, and is what is then retried" do
+      {server, port} = silent_server!()
+      agent = start!(["127.0.0.1"], port, retry_ms: 5_000, day_ms: 10_000)
+      assert [%{trigger: :start}] = recorded!()
+      advance(agent, 5_000, 5_000)
+      assert [%{trigger: :start}] = recorded!()
+
+      advance(agent, 5_000, 5_000)
+      assert [%{trigger: :daily}] = recorded!()
+      refute_receive {:recorded, _}, @silent_ms
+
+      answer!(server)
+      advance(agent, 5_000, 5_000)
+      assert [%{trigger: :daily, outcome: {:answered, _}}] = recorded!()
+    end
+
+    test "a step check puts the retry off by retry_ms, and is what is then retried" do
+      {server, port} = silent_server!()
+      agent = start!(["127.0.0.1"], port, retry_ms: 5_000)
+      assert [%{trigger: :start}] = recorded!()
+
+      advance(agent, 7_000, 4_000)
+      assert [%{trigger: :step}] = recorded!()
+
+      advance(agent, 4_999, 4_999)
+      refute_receive {:recorded, _}, @silent_ms
+
+      answer!(server)
+      advance(agent, 1, 1)
+      assert [%{trigger: :step, outcome: {:answered, _}}] = recorded!()
+    end
+
+    test "a step check that is answered ends the retries of the check before it" do
+      {server, port} = silent_server!()
+      agent = start!(["127.0.0.1"], port, retry_ms: 5_000)
+      assert [%{trigger: :start}] = recorded!()
+
+      answer!(server)
+      advance(agent, 8_000, 5_000)
+      assert [%{trigger: :step, outcome: {:answered, _}}] = recorded!()
+
+      advance(agent, 5_000, 5_000)
+      refute_receive {:recorded, _}, 100
+    end
+
     test "a sink that refuses the checks is logged, and checks go on" do
       port = FakeNtp.start!(answer())
 
@@ -220,7 +298,7 @@ defmodule Alavi.Clock.CheckTest do
   end
 
   describe "options/1" do
-    test "a release asks port 123, waits 5 s, watches every 60 s, a step beyond 2 s" do
+    test "a release asks port 123, waits 5 s, watches every 60 s, a step beyond 2 s, a retry after 30 min" do
       opts = Check.options(["pool.ntp.org"])
 
       assert %{
@@ -230,6 +308,7 @@ defmodule Alavi.Clock.CheckTest do
                watch_ms: 60_000,
                step_ms: 2_000,
                day_ms: 86_400_000,
+               retry_ms: 1_800_000,
                step_gap_ms: 600_000,
                name: Check
              } = Map.new(opts)

@@ -399,6 +399,7 @@ defmodule Alavi.EndToEndTest do
        watch_ms: 60_000,
        step_ms: 2_000,
        day_ms: 86_400_000,
+       retry_ms: 1_800_000,
        step_gap_ms: 600_000}
     )
   end
