@@ -2,8 +2,8 @@ defmodule Alavi.Status.CollectorPage do
   @moduledoc """
   The collector's own state in full, from an `Alavi.Status.Snapshot`: clock,
   uplink, polling config and buffer, endpoints and meters counted by state
-  (`Alavi.Status.Health`), what is not OK in its last round, raw-bytes lines
-  and settings. It stays small whatever the number of meters.
+  (`Alavi.Status.Health`), what is not OK, raw-bytes lines and settings.
+  It stays small whatever the number of meters.
   """
 
   import Alavi.Status.Html
@@ -117,7 +117,8 @@ defmodule Alavi.Status.CollectorPage do
   defp counts(c) do
     [
       "<h2>Endpoints and meters</h2>",
-      "<p>By their last round.</p>",
+      "<p>Each meter by the latest round that polled it, and each endpoint by its meters; ",
+      "an endpoint is also down when its last round could not connect.</p>",
       tally("Endpoints", c.endpoints, Health.endpoint_labels()),
       tally("Meters", c.meters, Health.meter_labels()),
       pairs([{"Meters whose serial read is not the one expected", flagged(c.mismatched)}])
@@ -152,8 +153,14 @@ defmodule Alavi.Status.CollectorPage do
     [
       "<h2>Not OK</h2>",
       case rows do
-        [] -> none("Every endpoint polled so far read every meter in its last round.")
-        rows -> table(["Endpoint", "State", "Last round", "Not OK in it"], rows)
+        [] ->
+          none("Every endpoint polled so far read every meter, each in its latest round.")
+
+        rows ->
+          table(
+            ["Endpoint", "State", "Last round", "Not OK, each unit by its latest round"],
+            rows
+          )
       end
     ]
   end
@@ -168,9 +175,10 @@ defmodule Alavi.Status.CollectorPage do
 
   defp wrong(_state, e) do
     groups =
-      hd(e.rounds).units
-      |> Enum.reject(&(&1.outcome == "ok"))
-      |> Enum.group_by(&{&1.outcome, &1.reason}, & &1.unit_id)
+      e.meters
+      |> Enum.reject(&(Health.meter(&1) in [:ok, :waiting]))
+      |> Enum.sort_by(& &1.unit_id)
+      |> Enum.group_by(&{&1.last_round.outcome, &1.last_round.reason}, & &1.unit_id)
       |> Enum.sort()
       |> Enum.map(fn {{outcome, reason}, units} ->
         [text(outcome), " (", text(reason), "): ", ids(units)]

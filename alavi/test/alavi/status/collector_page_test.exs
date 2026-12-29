@@ -51,6 +51,49 @@ defmodule Alavi.Status.CollectorPageTest do
                ~s|<td>25</td><td>19</td><td>0</td><td><span class="bad">6</span></td><td>0</td>|
     end
 
+    test "after a retry round of only the silent units, the endpoint is not down, its other meters OK" do
+      html =
+        5
+        |> StatusFixture.snapshot(5, missing: [{1, 3}])
+        |> StatusFixture.missed_round(1, %{3 => :timeout})
+        |> CollectorPage.render(5)
+
+      assert section(html, "Not OK") =~ "<td>some units not OK</td>"
+      assert section(html, "Not OK") =~ "missed (timeout): unit 3<"
+
+      assert section(html, "Endpoints and meters") =~
+               ~s|<td>5</td><td>4</td><td>0</td><td><span class="bad">1</span></td><td>0</td>|
+    end
+
+    test "an endpoint whose units were each missed in their latest round is down, whichever round that was" do
+      html =
+        5
+        |> StatusFixture.snapshot(5, missing: [{1, 1}, {1, 2}, {1, 3}])
+        |> StatusFixture.missed_round(1, %{4 => :timeout, 5 => {:exception, 11}})
+        |> CollectorPage.render(5)
+
+      assert section(html, "Not OK") =~ "<td>down</td>"
+
+      assert section(html, "Not OK") =~
+               "missed (exception): unit 5; missed (timeout): units 1, 2, 3, 4<"
+    end
+
+    test "an endpoint its last round could not connect to is down, though other units read earlier" do
+      read = StatusFixture.snapshot(5)
+
+      not_ok =
+        &(read
+          |> StatusFixture.missed_round(1, &1)
+          |> CollectorPage.render(5)
+          |> section("Not OK"))
+
+      down = {:unreachable, {:socket, :timeout}}
+
+      assert not_ok.(%{2 => down, 3 => down}) =~ "<td>down</td>"
+      assert not_ok.(%{2 => down, 3 => down}) =~ "missed (unreachable): units 2, 3<"
+      assert not_ok.(%{2 => down, 3 => :timeout}) =~ "<td>some units not OK</td>"
+    end
+
     test "lists an endpoint with a selector restore owed as faulted, counted as such" do
       at = ~U[2026-11-14 10:00:00Z]
       endpoint = %{host: StatusFixture.host(3), port: 502}

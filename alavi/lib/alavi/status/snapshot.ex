@@ -83,7 +83,9 @@ defmodule Alavi.Status.Snapshot do
   `serial_expected` is the polling config's; `serial` and `product_code` are
   as last read with a reading. `missed_reads` counts since the collector
   started. `next_due_at` and `retrying` are `schedule()`'s, nil and false
-  until its poller reports.
+  until its poller reports. `last_round` is the latest round that polled this
+  meter, nil before one: a retry round polls only the meters that gave no
+  answer, so it may be older than its endpoint's last, or than any kept.
   """
   @type meter :: %{
           unit_id: 1..247,
@@ -96,6 +98,7 @@ defmodule Alavi.Status.Snapshot do
           missed_reads: non_neg_integer(),
           firmware: firmware() | nil,
           latency: latency() | nil,
+          last_round: last_round() | nil,
           next_due_at: String.t() | nil,
           retrying: boolean()
         }
@@ -116,6 +119,9 @@ defmodule Alavi.Status.Snapshot do
   @type outcome :: %{unit_id: 1..247, outcome: String.t(), reason: String.t() | nil}
 
   @type round :: %{at: time(), units: [outcome()]}
+
+  @typedoc "A meter's `outcome()` in the round at `at`."
+  @type last_round :: %{at: time(), outcome: String.t(), reason: String.t() | nil}
 
   @typedoc """
   An endpoint's selectors, nil until a restore or session reports: `owed`, a
@@ -535,6 +541,7 @@ defmodule Alavi.Status.Snapshot do
       missed_reads: 0,
       firmware: nil,
       latency: nil,
+      last_round: nil,
       next_due_at: nil,
       retrying: false
     }
@@ -558,7 +565,20 @@ defmodule Alavi.Status.Snapshot do
       |> Enum.map(fn {unit, evs} -> outcome(unit, evs) end)
 
     round = %{at: events |> List.last() |> Map.fetch!(:timestamp) |> iso(), units: outcomes}
-    %{read_of(endpoint, events) | rounds: Enum.take([round | endpoint.rounds], @rounds)}
+    read = read_of(endpoint, events)
+
+    %{
+      read
+      | rounds: Enum.take([round | endpoint.rounds], @rounds),
+        meters: Enum.map(read.meters, &polled(&1, round))
+    }
+  end
+
+  defp polled(%{unit_id: unit} = meter, round) do
+    case Enum.find(round.units, &(&1.unit_id == unit)) do
+      nil -> meter
+      %{outcome: o, reason: r} -> %{meter | last_round: %{at: round.at, outcome: o, reason: r}}
+    end
   end
 
   defp read_of(endpoint, events) do

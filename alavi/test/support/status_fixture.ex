@@ -38,6 +38,34 @@ defmodule Alavi.StatusFixture do
     |> Snapshot.backlog(backlog(), @now)
   end
 
+  @doc """
+  The snapshot after one more round of the `n`th endpoint, half an hour on,
+  that polled only the units of `reasons` and missed each for its reason.
+  """
+  @spec missed_round(Snapshot.t(), pos_integer(), %{(1..247) => atom() | tuple()}) :: Snapshot.t()
+  def missed_round(snapshot, n, reasons) do
+    e = Enum.at(snapshot.endpoints, n - 1)
+    at = DateTime.add(@now, 30, :minute)
+
+    events =
+      for %{unit_id: unit} = m <- e.meters, reason = reasons[unit], r <- m.registers do
+        %MissedRead{
+          endpoint: %{host: e.host, port: e.port},
+          unit_id: unit,
+          meter_serial: nil,
+          profile: m.profile,
+          profile_version: 1,
+          register_key: r.key,
+          timestamp: at,
+          reason: reason,
+          attempts: 3,
+          raw_words: nil
+        }
+      end
+
+    Snapshot.round(snapshot, events)
+  end
+
   @doc "The endpoint as the snapshot names it."
   @spec host(pos_integer()) :: String.t()
   def host(n), do: "10.0.#{div(n, 250)}.#{rem(n, 250) + 1}"

@@ -70,7 +70,7 @@ defmodule Alavi.Status.HomePage do
       endpoint_link(e, n),
       text(m.unit_id),
       text(m.profile),
-      meter_state(Health.meter(e, m))
+      meter_state(Health.meter(m))
     ]
   end
 

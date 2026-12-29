@@ -36,9 +36,9 @@ defmodule Alavi.Status.EndpointPage do
       "</h1>",
       ~s|<p class="note"><a href="/">Find a meter</a>. Refreshes every #{refresh_s} s. Times |,
       "are UTC, but for when a meter is next due, which is the collector's local time.</p>",
-      pairs([{"State in its last round", state(Health.endpoint(e))}]),
+      pairs([{"State, by each meter's latest round", state(Health.endpoint(e))}]),
       "<h2>Meters</h2>",
-      table(@meter_heads, Enum.map(e.meters, &meter(e, n, &1))),
+      table(@meter_heads, Enum.map(e.meters, &meter(n, &1))),
       "<h2>Poller</h2>",
       pairs([
         {"Selectors", selectors(e.selectors)},
@@ -59,12 +59,12 @@ defmodule Alavi.Status.EndpointPage do
   defp state(state) when state in [:ok, :waiting], do: text(Health.endpoint_label(state))
   defp state(state), do: bad(Health.endpoint_label(state))
 
-  defp meter(e, n, m) do
+  defp meter(n, m) do
     [
       meter_link(n, m.unit_id, text(m.unit_id)),
       serial(m),
       text(m.profile),
-      meter_state(Health.meter(e, m)),
+      meter_state(Health.meter(m)),
       or_none(m.last_read_at, "never"),
       next_due(m),
       flagged(m.missed_reads)

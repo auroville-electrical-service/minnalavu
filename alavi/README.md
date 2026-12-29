@@ -233,7 +233,8 @@ at an endpoint the existing monitoring server polls.
 
 What the collector is doing is kept in memory and written, every few seconds
 when it has changed, to `status.json` in `log.dir`, beside the log: per
-endpoint its last rounds and failures, per meter when it is next due
+endpoint its last rounds and failures, per meter its outcome in the latest
+round that polled it (`last_round`), when it is next due
 (`next_due_at`, local time with its offset) and whether on a retry
 (`retrying`), the serial and product code read, its firmware names as last read and its register values as read, the
 raw-bytes lines, the buffer's backlog, the uplink's last and next attempt, the
@@ -258,8 +259,10 @@ search being typed: it says when it was loaded.
 seconds and kept small however many meters there are: the clock and its last
 check, uplink, buffer
 backlog (refused, discarded or quarantined batches marked), version and start
-time; endpoints and meters counted by the state of their last round; in full,
-only what is not OK (each endpoint down, or with units that missed or read
+time; endpoints and meters counted by state, each meter by the latest round
+that polled it (a retry round polls only the meters that gave no answer) and
+each endpoint by its meters, down when all were missed or when its last round
+could not connect; in full, only what is not OK (each endpoint down, or with units that missed or read
 partly, or a serial that is not the one expected, with the reasons); then the
 raw-bytes lines and the settings. Each endpoint has its own page,
 `/endpoint/<n>` for the `n`th endpoint of the polling config, which refreshes

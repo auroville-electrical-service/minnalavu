@@ -143,6 +143,27 @@ defmodule Alavi.StatusTest do
       assert meter_view(snapshot, 3).missed_reads == 30
     end
 
+    test "each meter keeps its own latest round, past the rounds kept, until another polls it" do
+      retries = for _ <- 1..30, do: [missed(3, "active_energy_import", :timeout)]
+
+      first =
+        Snapshot.round(snapshot(), [
+          reading(1, "active_energy_import", "1"),
+          missed(1, "active_energy_export", {:exception, 2})
+        ])
+
+      assert meter_view(first, 3).last_round == nil
+
+      snapshot = Enum.reduce(retries, first, &Snapshot.round(&2, &1))
+      at = "2026-11-14T09:59:00.123Z"
+      partial = %{at: at, outcome: "partial", reason: "exception"}
+      assert meter_view(snapshot, 1).last_round == partial
+      assert meter_view(snapshot, 3).last_round == %{at: at, outcome: "missed", reason: "timeout"}
+
+      read = Snapshot.round(snapshot, [reading(1, "active_energy_import", "1")])
+      assert meter_view(read, 1).last_round == %{at: at, outcome: "ok", reason: nil}
+    end
+
     test "events from an endpoint not in the config change nothing" do
       event = %{
         reading(1, "active_energy_import", "1")
@@ -174,6 +195,7 @@ defmodule Alavi.StatusTest do
       round = Snapshot.round(snapshot(), [missed(3, "active_energy_import", :timeout)])
       after_read = Snapshot.on_demand(round, [reading(1, "active_energy_import", "1")])
       assert hd(after_read.endpoints).rounds == hd(round.endpoints).rounds
+      assert meter_view(after_read, 1).last_round == nil
     end
   end
 
@@ -439,7 +461,8 @@ defmodule Alavi.StatusTest do
       assert %{framing: "rtu_over_tcp", rounds: [_round], selectors: %{state: "restored"}} = kept
       assert [one, three, four] = kept.meters
       assert one == meter_view(read, 1)
-      assert %{unit_id: 3, profile: "elite_500", last_read_at: nil} = three
+      assert %{outcome: "ok"} = one.last_round
+      assert %{unit_id: 3, profile: "elite_500", last_read_at: nil, last_round: nil} = three
       assert %{unit_id: 4, last_read_at: nil} = four
     end
 

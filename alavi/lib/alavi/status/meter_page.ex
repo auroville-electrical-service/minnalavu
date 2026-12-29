@@ -36,7 +36,7 @@ defmodule Alavi.Status.MeterPage do
     with {:ok, e, m} <- find(snapshot, n, unit) do
       title = "#{e.host}:#{e.port} unit #{unit}"
       head = ~s|<script src="/live.js" defer></script>|
-      {:ok, document("alavi meter: #{title}", head, body(e, m, n, title, token))}
+      {:ok, document("alavi meter: #{title}", head, body(m, n, title, token))}
     end
   end
 
@@ -52,7 +52,7 @@ defmodule Alavi.Status.MeterPage do
     end
   end
 
-  defp body(e, m, n, title, token) do
+  defp body(m, n, title, token) do
     [
       "<h1>alavi meter ",
       text(title),
@@ -73,7 +73,7 @@ defmodule Alavi.Status.MeterPage do
       ~s|<p class="note">As they were when this page was loaded. Times are UTC, but for |,
       "when the meter is next due, which is the collector's local time.</p>",
       pairs([
-        {"Last round", meter_state(Health.meter(e, m))},
+        {"Last round", meter_state(Health.meter(m))},
         {"Last read", or_none(m.last_read_at, "never")},
         {"Next due", next_due(m)},
         {"Serial expected", or_none(m.serial_expected, "not configured")},
