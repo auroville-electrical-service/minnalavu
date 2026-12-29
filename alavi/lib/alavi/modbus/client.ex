@@ -171,6 +171,28 @@ defmodule Alavi.Modbus.Client do
 
   def read(client, _unit_id, _table, _address, _count), do: {:error, :invalid_request, client}
 
+  # contract: test/alavi/modbus/client_test.exs "read_again/5"
+  @doc """
+  As `read/5`, and repeated, up to `gateway_retries/2` times, after a failure
+  that is no Modbus exception and left the connection open: a timeout, or a
+  reply that does not parse. Never on another connection.
+  """
+  @spec read_again(t(), 1..247, PDU.table(), non_neg_integer(), pos_integer()) ::
+          {:ok, [PDU.word()], t()} | {:error, error(), t()}
+  def read_again(client, unit_id, table, address, count),
+    do: read_again(client, {unit_id, table, address, count}, client.gateway_retries)
+
+  defp read_again(client, {unit_id, table, address, count} = request, left) do
+    case read(client, unit_id, table, address, count) do
+      {:error, reason, %{socket: socket} = client}
+      when is_atom(reason) and reason != :invalid_request and socket != nil and left > 0 ->
+        read_again(client, request, left - 1)
+
+      result ->
+        result
+    end
+  end
+
   # contract: test/alavi/modbus/client_test.exs "write_selector/3"
   @doc """
   Sends one selector write. A write whose reply was lost is never sent again,

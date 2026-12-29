@@ -512,7 +512,7 @@ defmodule Alavi.CopyTest do
         end)
 
       assert log =~ "endpoint not reached, copied again in 500 ms"
-      refute log =~ "not copied tonight"
+      refute log =~ "not copied:"
     end
 
     for {key, read} <- [{"logger_type", 3}, {"energy_storage_type", 1}] do
@@ -639,6 +639,123 @@ defmodule Alavi.CopyTest do
       assert detail =~
                ~s([slot: 6, day: #{inspect(day)}, parameter: "active_energy_import"])
 
+      assert Store.owed(ctx.tmp_dir, endpoint) == :none
+    end
+
+    test "selector reads not answered, at a session's opening and after a write, are sent again " <>
+           "on the same connection, and the store is copied in the one run",
+         ctx do
+      {_agent, clock} = clock!()
+      {sim, endpoint} = start!(ctx, [meter_440()], [meter(1, "elite_440")], clock)
+      Simulator.faults(sim, unanswered: [{{1, 800}, 1}, {{1, 801}, 2}])
+
+      {:done, events} = night!()
+      assert keys(stored(events, :load_survey)) == Enum.sort(@survey_445)
+      refute_received {:"$gen_cast", {:copy, ^endpoint, {:error, _, _}}}
+      refute_received {:"$gen_cast", {:selectors, ^endpoint, {:owed, _, _}}}
+      assert {:ok, %{load_survey: _}} = copied(ctx, "SIM-1")
+    end
+
+    test "a store whose reads time out until the connection closes costs the meter no other: " <>
+           "the rest is copied on a new one, and that store again the same night, alone",
+         ctx do
+      {_agent, clock} = clock!()
+
+      {sim, endpoint} =
+        start!(ctx, [meter_440()], [meter(1, "elite_440")], clock,
+          recheck_ms: 50,
+          endpoint: %{"retry_ms" => 500}
+        )
+
+      # The count of histories: before any session, and three timeouts close the connection.
+      Simulator.faults(sim, unanswered: [{{1, 519}, 3}])
+
+      log =
+        capture_log(fn ->
+          {:done, first} = night!()
+          assert stored(first, :history) == []
+          assert length(stored(first, :snapshot)) == 8
+          assert keys(stored(first, :load_survey)) == Enum.sort(@survey_445)
+          refute_received {:"$gen_cast", {:selectors, ^endpoint, {:owed, _, _}}}
+
+          {:done, second} = night!()
+          assert length(stored(second, :history)) == 6 * 8
+          assert stored(second, :snapshot) == []
+          assert stored(second, :load_survey) == []
+        end)
+
+      assert log =~ "units 1 copied again in 500 ms"
+    end
+
+    test "a meter that does not say who it is is copied again the same night if a poll has read it",
+         ctx do
+      {agent, clock} = clock!()
+      # Before the window opens, so that the poll comes first.
+      move!(agent, DateTime.add(@night, -3_600))
+
+      {sim, _endpoint} =
+        start!(ctx, [meter_440()], [meter(1, "elite_440")], clock,
+          recheck_ms: 50,
+          endpoint: %{"interval_ms" => 86_400_000, "retry_ms" => 500}
+        )
+
+      assert_receive {:recorded, [%Alavi.Reading{} | _]}, 5_000
+      Simulator.faults(sim, silent_units: [1])
+      move!(agent, @night)
+
+      log =
+        capture_log(fn ->
+          {:done, first} = night!()
+          assert stored(first, :history) == []
+          Simulator.clear_faults(sim)
+          {:done, second} = night!()
+          assert length(stored(second, :history)) == 6 * 8
+        end)
+
+      assert log =~ "units 1 copied again in 500 ms"
+    end
+
+    test "a meter no poll has read is tried once a night, and the others are copied", ctx do
+      {_agent, clock} = clock!()
+      # Nothing answers at unit 2.
+      units = [meter(1, "elite_440"), meter(2, "elite_440")]
+      {_sim, endpoint} = start!(ctx, [meter_440()], units, clock)
+
+      log =
+        capture_log(fn ->
+          {:done, events} = night!()
+          assert length(stored(events, :history)) == 6 * 8
+          assert_received {:"$gen_cast", {:copy, ^endpoint, {:error, 2, "{:identity, :timeout}"}}}
+        end)
+
+      refute log =~ "copied again"
+    end
+
+    test "a store cut off mid-copy is copied again the same night, after twice as long each time",
+         ctx do
+      {_agent, clock} = clock!()
+
+      {sim, endpoint} =
+        start!(ctx, [meter_440()], [meter(1, "elite_440")], clock,
+          recheck_ms: 50,
+          endpoint: %{"retry_ms" => 300}
+        )
+
+      Simulator.faults(sim, dropped_requests: [{1, 807}])
+
+      log =
+        capture_log(fn ->
+          {:fault, first} = night!()
+          assert stored(first, :load_survey) == []
+          {:fault, second} = night!()
+          assert stored(second, :history) == []
+          Simulator.clear_faults(sim)
+          {:done, third} = night!()
+          assert keys(stored(third, :load_survey)) == Enum.sort(@survey_445)
+        end)
+
+      assert log =~ "copied again in 300 ms"
+      assert log =~ "copied again in 600 ms"
       assert Store.owed(ctx.tmp_dir, endpoint) == :none
     end
 

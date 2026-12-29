@@ -120,6 +120,11 @@ defmodule Alavi.Poller.Job do
   def copy(meters, fills, started),
     do: %{poll_round([], started) | kind: :copy, copy: Run.new(meters, fills)}
 
+  @doc "A copy, the same night, of what an earlier one `left`."
+  @spec copy_again(Run.left(), [Fill.t()], integer()) :: t()
+  def copy_again(left, fills, started),
+    do: %{poll_round([], started) | kind: :copy, copy: Run.again(left, fills)}
+
   @doc "The copy's run after its step."
   @spec copied(t(), Run.t()) :: t()
   def copied(%__MODULE__{kind: :copy} = job, run), do: %{job | copy: run}

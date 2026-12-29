@@ -69,6 +69,16 @@ defmodule SimulatorTest do
       assert send_pdu(socket, 4, <<6, 801::16, 3::16>>) == <<6, 801::16, 3::16>>
     end
 
+    test "an unanswered request gets nothing, as many times as set, and a write is not applied" do
+      {sim, port} = start_sim!()
+      Simulator.faults(sim, unanswered: [{{1, 801}, 1}])
+      {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
+
+      :ok = :gen_tcp.send(socket, <<1::16, 0::16, 6::16, 1, 6, 801::16, 3::16>>)
+      assert :gen_tcp.recv(socket, 0, 100) == {:error, :timeout}
+      assert send_pdu(socket, 2, <<3, 801::16, 1::16>>) == <<3, 2, 0::16>>
+    end
+
     test "a refused selector write is its exception and is not applied; reads there are answered" do
       {sim, port} = start_sim!()
       Simulator.faults(sim, refused_writes: [{{1, 520}, 4}])

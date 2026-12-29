@@ -64,6 +64,14 @@ defmodule Simulator.Server do
     {:reply, {{:reply, <<fc + 0x80, 0x0B>>}, faults}, %{state | faults: faults}}
   end
 
+  def handle_call({:respond, unit_id, <<_fc, address::16, _::binary>>}, _from, state)
+      when is_map_key(state.faults.unanswered, {unit_id, address}) and
+             :erlang.map_get({unit_id, address}, state.faults.unanswered) > 0 do
+    left = Map.update!(state.faults.unanswered, {unit_id, address}, &(&1 - 1))
+    faults = %{state.faults | unanswered: left}
+    {:reply, {:silent, faults}, %{state | faults: faults}}
+  end
+
   def handle_call({:respond, unit_id, pdu}, _from, state) do
     host_ms = state.now.()
 

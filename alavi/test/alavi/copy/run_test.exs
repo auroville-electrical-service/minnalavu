@@ -1,7 +1,7 @@
 defmodule Alavi.Copy.RunTest do
   use ExUnit.Case, async: true
 
-  alias Alavi.Copy.Run
+  alias Alavi.Copy.{Run, Stores}
 
   defp visit(meter),
     do: %{
@@ -45,6 +45,34 @@ defmodule Alavi.Copy.RunTest do
       run = Run.faulted(Run.new([:m1, :m2]))
       assert Run.done?(run)
       assert Run.outcome(run) == :fault
+    end
+  end
+
+  describe "again/2" do
+    test "visits only the meters left, and of their nightly stores only those left" do
+      run =
+        [:m1, :m2, :m3]
+        |> Run.new()
+        |> Run.leave(:m1, [:snapshot])
+        |> Run.leave(:m1, [:load_survey, :snapshot])
+        |> Run.next_meter()
+        |> Run.next_meter()
+        |> Run.leave(:m3, [])
+
+      assert run.left == [m1: [:snapshot, :load_survey], m3: []]
+
+      again = Run.again(run.left, [])
+      assert again.phase == {:visit, :m1}
+      assert Run.passes(again, :m1, "S") == [snapshot: :nightly, load_survey: :nightly]
+      assert Run.passes(again, :m3, "S") == []
+      assert Run.next_meter(again).phase == {:visit, :m3}
+    end
+
+    test "a run that ends early leaves the meters it did not get to, each with its own stores" do
+      left = [m1: [:history], m2: [:load_survey]]
+      assert Run.faulted(Run.again(left, [])).left == [m2: [:load_survey]]
+      assert Run.unreached(Run.again(left, []), :m1, [:history]).left == left
+      assert Run.faulted(Run.new([:m1, :m2])).left == [m2: Stores.all()]
     end
   end
 end

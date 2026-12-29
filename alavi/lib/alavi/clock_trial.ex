@@ -217,6 +217,8 @@ defmodule Alavi.ClockTrial do
     %{
       identify: &identify/2,
       read: &read/2,
+      connect: &held/1,
+      answers: fn _meter, _state -> false end,
       client: fn state, call ->
         {result, client} = call.(state.client)
         {result, %{state | client: client}}
@@ -224,6 +226,10 @@ defmodule Alavi.ClockTrial do
       owe_restore: &%{&1 | owed: true}
     }
   end
+
+  # A trial never connects again on its own: a copy cut short fails it.
+  defp held(%{client: %Client{socket: socket}} = state) when socket != nil, do: {:ok, state}
+  defp held(state), do: {:error, :closed, state}
 
   defp read(%{client: %Client{}} = state, {unit, table, address, count}) do
     case Client.read(state.client, unit, table, address, count) do

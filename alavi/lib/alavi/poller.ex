@@ -41,9 +41,11 @@ defmodule Alavi.Poller do
   collector's local time, and not while a restore is owed; it ranks below
   every other job, a step at a time, so rounds and reads on demand go on
   between its entries. Its selector sessions hold the poller's connection: a
-  session whose connection is lost leaves its restore owed and ends the
-  night's copy. When the window closes the copy stops at an entry boundary,
-  its session closed, and the next night's resumes from the progress kept
+  session whose connection is lost leaves its restore owed and ends that
+  meter's visit. What a copy left for a reason that may pass is copied again
+  the same night: after the meter's `retry_ms`, then after twice as long each
+  time; after `retry_ms` each time while the endpoint is not reached. When the
+  window closes the copy stops at an entry boundary, its session closed, and the next night's resumes from the progress kept
   on disk, in `copied/` under the selectors directory. Fills it keeps
   (`fill/2`) ride the next night's copy, and each meter and store a fill
   finishes is not copied for it again. Once a day, with the
@@ -361,6 +363,7 @@ defmodule Alavi.Poller do
       copies_dir: Path.join(selectors_dir, "copied"),
       copy_done_at: nil,
       copy_retry: nil,
+      copy_backoff: nil,
       fills: %{},
       connections: 0,
       restore: nil,
@@ -518,15 +521,15 @@ defmodule Alavi.Poller do
 
   # A copy is queued once a night, when the window has opened since the last
   # one ended, unless one is queued, a restore is owed or the poller retiring;
-  # and again, for the meters an unreached endpoint left, once their retry is due.
+  # and again, for what a copy left, once its retry is due.
   defp copy_due(%{endpoint: %Endpoint{copy: true}, retiring: nil, restore: nil} = state) do
     opened = CopyWindow.opened_at(state.copy_window, local_now(state))
 
     cond do
       opened == nil -> state
       Enum.any?(state.queue, &(&1.kind == :copy)) -> state
-      not copied_since?(state.copy_done_at, opened) -> queue_copy(state, state.endpoint.meters)
-      retry_due?(state.copy_retry) -> queue_copy(state, state.copy_retry.meters)
+      not copied_since?(state.copy_done_at, opened) -> queue_copy(state, :night)
+      retry_due?(state.copy_retry) -> queue_copy(state, {:again, state.copy_retry.left})
       true -> state
     end
   end
@@ -540,18 +543,32 @@ defmodule Alavi.Poller do
   defp retry_due?(%{at: at}), do: now() >= at
 
   # Fills expired by now are dropped; the rest ride tonight's copy.
-  defp queue_copy(state, meters) do
+  defp queue_copy(state, what) do
     now = state.clock.()
     fills = Map.reject(state.fills, fn {_id, fill} -> Fill.expired?(fill, now) end)
-    copy = Job.copy(meters, Map.values(fills), now())
+    {copy, backoff} = copy_job(what, state, Map.values(fills))
     state = end_watch(state, fn _watch -> :copying end)
-    %{state | fills: fills, queue: state.queue ++ [copy], copy_retry: nil}
+    queue = state.queue ++ [copy]
+    %{state | fills: fills, queue: queue, copy_retry: nil, copy_backoff: backoff}
   end
 
-  defp copy_retry(%Run{unreached: []}), do: nil
+  defp copy_job(:night, state, fills), do: {Job.copy(state.endpoint.meters, fills, now()), nil}
 
-  defp copy_retry(%Run{unreached: [first | _] = meters}),
-    do: %{at: now() + first.retry_ms, meters: meters}
+  defp copy_job({:again, left}, state, fills),
+    do: {Job.copy_again(left, fills, now()), state.copy_backoff}
+
+  # A stopped run is not taken up again: its window has closed, or its poller is going.
+  defp copy_left(state, %Run{stop: stop, left: left}) when stop != nil or left == [], do: state
+
+  defp copy_left(state, %Run{unreached: true, left: [{first, _stores} | _] = left}),
+    do: %{state | copy_retry: %{at: now() + first.retry_ms, left: left}}
+
+  defp copy_left(state, %Run{left: [{first, _stores} | _] = left}) do
+    wait = state.copy_backoff || first.retry_ms
+    units = Enum.map_join(left, ", ", fn {meter, _stores} -> meter.unit_id end)
+    Logger.info("alavi poller #{label(state)}: units #{units} copied again in #{wait} ms")
+    %{state | copy_retry: %{at: now() + wait, left: left}, copy_backoff: 2 * wait}
+  end
 
   # A probe is queued at the poller's first step, then `probe_every_ms` after the last
   # was queued, unless one is queued, a restore is owed or the poller retiring.
@@ -722,6 +739,8 @@ defmodule Alavi.Poller do
     %{
       identify: &identify/2,
       read: &held_read/2,
+      connect: &connected/1,
+      answers: fn meter, state -> Map.has_key?(state.serials, meter.unit_id) end,
       client: &with_client/2,
       owe_restore: &copy_left_owed/1
     }
@@ -746,13 +765,8 @@ defmodule Alavi.Poller do
     Logger.info("alavi poller #{label(state)}: tonight's copy ended: #{outcome}")
     latency(state)
 
-    %{
-      state
-      | job: nil,
-        copy_done_at: local_now(state),
-        copy_retry: copy_retry(run),
-        fills: filled(state.fills, run.filled)
-    }
+    fills = filled(state.fills, run.filled)
+    copy_left(%{state | job: nil, copy_done_at: local_now(state), fills: fills}, run)
   end
 
   defp done(%{job: %Job{kind: :watch, watch: watch}} = state) do

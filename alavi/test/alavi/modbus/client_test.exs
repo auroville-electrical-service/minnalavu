@@ -225,6 +225,32 @@ defmodule Alavi.Modbus.ClientTest do
     end
   end
 
+  describe "read_again/5" do
+    test "a read not answered is sent again on the same connection, up to gateway_retries" do
+      ctx = start_chain(:tcp)
+      client = Client.gateway_retries(client!(ctx), 1)
+      socket = client.socket
+
+      Simulator.faults(ctx.sim, unanswered: [{{1, 199}, 1}])
+      assert {:ok, [_, _], client} = Client.read_again(client, 1, :holding, 199, 2)
+      assert client.socket == socket
+
+      Simulator.faults(ctx.sim, unanswered: [{{1, 199}, 2}])
+      assert {:error, :timeout, client} = Client.read_again(client, 1, :holding, 199, 2)
+      assert client.socket == socket
+    end
+
+    test "left at its default, or refused by the meter, a read is made once" do
+      ctx = start_chain(:tcp)
+      Simulator.faults(ctx.sim, unanswered: [{{1, 199}, 1}])
+      assert {:error, :timeout, client} = Client.read_again(client!(ctx), 1, :holding, 199, 2)
+      client = Client.gateway_retries(client, 2)
+      tid = client.transaction_id
+      assert {:error, {:exception, 2}, client} = Client.read_again(client, 1, :input, 0, 2)
+      assert client.transaction_id == tid + 1
+    end
+  end
+
   describe "take_anomalies/1" do
     test "rtu_over_tcp: noise skipped before a reply is kept as data, for the caller" do
       ctx = start_chain(:rtu_over_tcp)

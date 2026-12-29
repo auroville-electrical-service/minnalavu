@@ -16,8 +16,8 @@ defmodule Alavi.Selectors.Session do
   Each write is one `Alavi.Modbus.Client.write_selector/3`, never retried
   here (the client sends one again on a gateway exception, when the caller
   set `Alavi.Modbus.Client.gateway_retries/2`); a failure is returned, the
-  record stays, and the restore is the caller's to retry. Reads are single
-  attempts too, under the same client setting.
+  record stays, and the restore is the caller's to retry. A selector read is
+  repeated as `Alavi.Modbus.Client.read_again/5` does, under the same setting.
   """
 
   require Logger
@@ -269,7 +269,7 @@ defmodule Alavi.Selectors.Session do
     %{address: address} =
       Enum.find(Selector.allowlist(), &(&1.model == model and &1.name == name))
 
-    case Client.read(client, unit, :holding, address, 1) do
+    case Client.read_again(client, unit, :holding, address, 1) do
       {:ok, [value], client} -> {:ok, value, client}
       {:error, reason, client} -> {:error, {:read, name, reason}, client}
     end

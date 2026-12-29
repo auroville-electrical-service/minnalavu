@@ -11,13 +11,19 @@ defmodule Alavi.Copy.Copier do
   store closes its session and the visit goes on to the meter's next store;
   one the sink or the progress file refuses ends the meter's visit. A session whose connection was lost, or that would not close,
   leaves its restore owed, to the poller (`io.owe_restore`), and ends the
-  run: the endpoint is faulted until the restore is done, and no copy starts.
+  visit: the endpoint is faulted until the restore is done, and no copy starts.
+  Between sessions a lost connection is made again (`io.connect`), so that it
+  costs the meter no other store. What failed for a passing reason
+  (`Alavi.Copy.Failure`), and what an ended visit did not get to, the run
+  keeps as `left`, for the poller to copy again the same night. A meter whose
+  identity got no answer is left only if polls have read it (`io.answers`):
+  one that never answers is tried once a night.
 
   A fill's pass (`Alavi.Copy.Fill`) scans its store back to the range's
   start, copies the entries in the range with the request's ID, and never
   moves the progress; once its entries are recorded, its
   `Alavi.FillResult` is. A pass that fails sends no result, and the fill
-  tries it again the next night.
+  tries it again in a later run.
 
   Each visit first reads the meter's current maximum demands, with no
   selector and so no session; a failure there is logged and the visit goes
@@ -32,7 +38,7 @@ defmodule Alavi.Copy.Copier do
   require Logger
 
   alias Alavi.Config.Meter
-  alias Alavi.Copy.{Fill, Progress, Run, Stores}
+  alias Alavi.Copy.{Failure, Fill, Progress, Run, Stores}
   alias Alavi.Decode.Stored, as: Decode
   alias Alavi.{FillResult, MeterClockRead, Sink, Status, StoredEntry}
   alias Alavi.Modbus.{Client, Selector}
@@ -41,7 +47,9 @@ defmodule Alavi.Copy.Copier do
 
   @typedoc """
   What the poller lends the copy: its identity read (`identify`), a read on
-  the held connection that never reconnects (`read`), a call on its client
+  the held connection that never reconnects (`read`), a connection where
+  there is none (`connect`), whether a poll has read the meter since the
+  poller started (`answers`), a call on its client
   that logs the client's anomalies (`client`), and putting a restore owed in
   its queue (`owe_restore`). `state` is the poller's, with at least the keys
   this module reads.
@@ -51,6 +59,8 @@ defmodule Alavi.Copy.Copier do
                        {{:ok, Identity.observed()} | {:missed, term(), non_neg_integer(), term()},
                         state()}),
           read: (state(), read() -> {{:ok, [0..0xFFFF]} | {:error, term()}, state()}),
+          connect: (state() -> {:ok, state()} | {:error, term(), state()}),
+          answers: (Meter.t(), state() -> boolean()),
           client: (state(), (Client.t() -> {term(), Client.t()}) -> {term(), state()}),
           owe_restore: (state() -> state())
         }
@@ -136,9 +146,14 @@ defmodule Alavi.Copy.Copier do
         visited(run, meter, seen, state, io)
 
       {{:missed, {:unreachable, _} = reason, _n, _serial}, state} ->
-        {Run.unreached(run, meter), unreached(state, meter, reason)}
+        {Run.unreached(run, meter, Run.stores(run, meter)), unreached(state, meter, reason)}
 
       {{:missed, reason, _n, _serial}, state} ->
+        run =
+          if io.answers.(meter, state),
+            do: leave(run, meter, Run.stores(run, meter), reason),
+            else: run
+
         {Run.next_meter(run), failed(state, meter, {:identity, reason})}
     end
   end
@@ -152,15 +167,25 @@ defmodule Alavi.Copy.Copier do
         product_code: seen.product_code,
         progress: progress,
         clock: clock,
-        stores: Run.passes(run, seen.serial)
+        stores: Run.passes(run, meter, seen.serial)
       }
 
       {%{run | phase: {:open, visit}}, max_demand(visit, state, io)}
     else
-      {:error, unreadable} -> {Run.next_meter(run), failed(state, meter, {:progress, unreadable})}
-      {{:error, why}, state} -> {Run.next_meter(run), failed(state, meter, {:meter_clock, why})}
+      {:error, unreadable} ->
+        {Run.next_meter(run), failed(state, meter, {:progress, unreadable})}
+
+      {{:error, why}, state} ->
+        {run |> leave(meter, Run.stores(run, meter), why) |> Run.next_meter(),
+         failed(state, meter, {:meter_clock, why})}
     end
   end
+
+  # To copy again the same night, if why they failed may pass.
+  defp leave(run, meter, stores, why),
+    do: if(Failure.passing?(why), do: Run.leave(run, meter, stores), else: run)
+
+  defp nightly_stores(passes), do: for({store, :nightly} <- passes, do: store)
 
   # Each demand carries its own stamp, so none is checked against a scan, and
   # none moves a progress mark.
@@ -190,7 +215,19 @@ defmodule Alavi.Copy.Copier do
   defp open(run, %{stores: []} = visit, state, _io),
     do: {%{run | phase: {:end_visit, visit}}, state}
 
-  defp open(run, %{stores: [{store, pass} | rest]} = visit, state, io) do
+  # No session is open, so none can move to another connection unseen.
+  defp open(run, visit, state, io) do
+    case io.connect.(state) do
+      {:ok, state} ->
+        open_next(run, visit, state, io)
+
+      {:error, reason, state} ->
+        {Run.unreached(run, visit.meter, nightly_stores(visit.stores)),
+         unreached(state, visit.meter, {:unreachable, reason})}
+    end
+  end
+
+  defp open_next(run, %{stores: [{store, pass} | rest]} = visit, state, io) do
     visit = %{visit | stores: rest}
 
     case counts(visit.meter, store, state, io) do
@@ -204,6 +241,7 @@ defmodule Alavi.Copy.Copier do
         session(run, visit, {store, pass}, counts, state, io)
 
       {{:error, why}, state} ->
+        run = leave(run, visit.meter, nightly_stores([{store, pass}]), why)
         {%{run | phase: {:open, visit}}, failed(state, visit.meter, {store, why})}
     end
   end
@@ -313,11 +351,15 @@ defmodule Alavi.Copy.Copier do
 
         {%{run | phase: {:scan, visit, scope}}, at(state, visit, scope)}
 
-      # The restore a cut visit left is still to do: no session opens tonight.
+      # The restore a cut visit left is still to do: no session opens until it is.
       {:error, :restore_owed} ->
-        {Run.faulted(run), failed(state, meter, {store, {:session, :restore_owed}})}
+        stores = nightly_stores([{store, pass} | visit.stores])
+
+        {run |> Run.leave(meter, stores) |> Run.faulted(),
+         failed(state, meter, {store, {:session, :restore_owed}})}
 
       {:error, reason} ->
+        run = leave(run, meter, nightly_stores([{store, pass}]), reason)
         {%{run | phase: {:open, visit}}, failed(state, meter, {store, {:session, reason}})}
     end
   end
@@ -340,12 +382,15 @@ defmodule Alavi.Copy.Copier do
   defp connected?(_state, _scope), do: false
 
   defp lost(run, visit, state, io, why) do
-    state = failed(state, visit.meter, {visit_store(run), why})
+    {phase, _visit, scope} = run.phase
+    state = failed(state, visit.meter, {scope.store, why})
+    run = Run.leave(run, visit.meter, nightly_stores(cut_off(phase, scope) ++ visit.stores))
     {Run.cut(run), io.owe_restore.(state)}
   end
 
-  defp visit_store(%Run{phase: {_phase, _visit, scope}}), do: scope.store
-  defp visit_store(_run), do: :none
+  # A store being closed is copied, or was left when it failed.
+  defp cut_off(:close, _scope), do: []
+  defp cut_off(_phase, scope), do: [{scope.store, scope.pass}]
 
   defp scan(run, visit, %{slots: []} = scope, state, _io), do: scanned(run, visit, scope, state)
 
@@ -565,11 +610,13 @@ defmodule Alavi.Copy.Copier do
 
   # `at`: the slot, and the entry or day and parameter, the copy had reached, for the log.
   defp broke(run, visit, scope, state, io, why, at) do
-    if connected?(state, scope),
-      do:
-        {%{run | phase: {:close, visit, scope}},
-         failed(state, visit.meter, {scope.store, why, at})},
-      else: lost(%{run | phase: {:copy, visit, scope}}, visit, state, io, why)
+    if connected?(state, scope) do
+      run = leave(run, visit.meter, nightly_stores([{scope.store, scope.pass}]), why)
+
+      {%{run | phase: {:close, visit, scope}}, failed(state, visit.meter, {scope.store, why, at})}
+    else
+      lost(%{run | phase: {:copy, visit, scope}}, visit, state, io, why)
+    end
   end
 
   defp read(state, io, request) do
@@ -607,7 +654,7 @@ defmodule Alavi.Copy.Copier do
   defp closed({:error, reason, client}), do: {{:error, reason}, client}
 
   defp end_visit(run, visit, state, io) do
-    case meter_clock(visit.meter, visit.serial, state, io.read) do
+    case end_clock(visit, io.connect.(state), io) do
       {{:ok, _words}, state} ->
         {Run.next_meter(run), state}
 
@@ -616,6 +663,11 @@ defmodule Alavi.Copy.Copier do
          warned(state, visit.meter, "meter clock not read at the visit's end: #{inspect(why)}")}
     end
   end
+
+  defp end_clock(visit, {:ok, state}, io),
+    do: meter_clock(visit.meter, visit.serial, state, io.read)
+
+  defp end_clock(_visit, {:error, reason, state}, _io), do: {{:error, reason}, state}
 
   defp set(state, io, scope, name, value, bound) do
     {result, state} =
@@ -733,7 +785,7 @@ defmodule Alavi.Copy.Copier do
 
   defp failed(state, meter, why) do
     Status.copy(state.status, endpoint(state), {:error, meter.unit_id, inspect(why)})
-    warned(state, meter, "not copied tonight: #{inspect(why)}")
+    warned(state, meter, "not copied: #{inspect(why)}")
   end
 
   defp unreached(state, meter, why) do

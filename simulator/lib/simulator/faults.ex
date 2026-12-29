@@ -34,6 +34,9 @@ defmodule Simulator.Faults do
     one of these `{unit_id, address}` are answered with exception 0B, as a
     gateway that did not reach the meter, and a write is not applied; each
     counts `n` down.
+  - `unanswered`: the next `n` requests, read or write, that start at one of
+    these `{unit_id, address}` go unanswered, and a write is not applied;
+    each counts `n` down.
   - `busy`: every request gets exception 06, server device busy.
   - `noise`: bytes sent before each RTU response, like a stray byte at RS-485
     bus turnaround. Modbus TCP responses are unaffected.
@@ -49,6 +52,7 @@ defmodule Simulator.Faults do
             dropped_requests: MapSet.new(),
             padded_replies: %{},
             gateway_misses: %{},
+            unanswered: %{},
             busy: false,
             bad_crc: false,
             delay_ms: 0,
@@ -65,6 +69,7 @@ defmodule Simulator.Faults do
           dropped_requests: MapSet.t({1..247, 0..0xFFFF}),
           padded_replies: %{optional({1..247, 0..0xFFFF}) => non_neg_integer()},
           gateway_misses: %{optional({1..247, 0..0xFFFF}) => non_neg_integer()},
+          unanswered: %{optional({1..247, 0..0xFFFF}) => non_neg_integer()},
           busy: boolean(),
           bad_crc: boolean(),
           delay_ms: non_neg_integer(),
