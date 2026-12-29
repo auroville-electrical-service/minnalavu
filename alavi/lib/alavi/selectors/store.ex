@@ -1,6 +1,6 @@
 defmodule Alavi.Selectors.Store do
   @moduledoc """
-  An endpoint's selector records on disk (`Alavi.Selectors.Record`), two
+  An endpoint's selector records on disk (`Alavi.Selectors.Record`), three
   files per endpoint in one directory:
 
   - `<endpoint>.restore`, the owed restore: created once, exclusively, and
@@ -13,6 +13,8 @@ defmodule Alavi.Selectors.Store do
     need not be atomic (on Windows OTP may delete the old file first), so
     while a `.new` file exists that reads whole, it is the newer, and one
     that does not read whole was never renamed and is passed over.
+  - `<endpoint>.moved`, what was found moved: written in place, and passed
+    over when it does not read whole, which costs only the time held so far.
 
   The directory itself is not synced: OTP cannot open a directory to sync it.
   """
@@ -24,6 +26,7 @@ defmodule Alavi.Selectors.Store do
   @owed ".restore"
   @left ".left"
   @new ".new"
+  @moved ".moved"
 
   @type unreadable :: {:unreadable, Path.t(), String.t()}
 
@@ -68,7 +71,7 @@ defmodule Alavi.Selectors.Store do
   def left(dir, endpoint) do
     path = path(dir, endpoint, @left)
 
-    case read_new(path <> @new, endpoint) do
+    case read_whole(path <> @new, &Record.parse_left(&1, endpoint)) do
       {:ok, left} -> {:ok, left}
       :none -> read_left(path, endpoint)
     end
@@ -89,10 +92,31 @@ defmodule Alavi.Selectors.Store do
     end
   end
 
-  defp read_new(path, endpoint) do
+  # contract: test/alavi/selectors/store_test.exs "moved/2"
+  @spec moved(Path.t(), Record.endpoint()) :: Record.moved()
+  def moved(dir, endpoint) do
+    case read_whole(path(dir, endpoint, @moved), &Record.parse_moved(&1, endpoint)) do
+      {:ok, moved} -> moved
+      :none -> %{}
+    end
+  end
+
+  # contract: test/alavi/selectors/store_test.exs "moved/2"
+  @doc "Replaces what was found moved with `moved`."
+  @spec keep_moved(Path.t(), Record.endpoint(), Record.moved()) ::
+          :ok | {:error, {:file, File.posix()}}
+  def keep_moved(dir, endpoint, moved) do
+    path = path(dir, endpoint, @moved)
+
+    with :ok <- mkdir(dir),
+         {:ok, fd} <- file(:file.open(path, [:write, :binary, :raw])),
+         do: written(fd, path, Record.encode_moved(endpoint, moved))
+  end
+
+  defp read_whole(path, parse) do
     with {:ok, text} <- File.read(path),
-         {:ok, left} <- Record.parse_left(text, endpoint) do
-      {:ok, left}
+         {:ok, parsed} <- parse.(text) do
+      {:ok, parsed}
     else
       {:error, :enoent} ->
         :none

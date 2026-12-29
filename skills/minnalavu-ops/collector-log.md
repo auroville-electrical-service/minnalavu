@@ -47,6 +47,7 @@ finding only if their pattern changes:
 | `copy … endpoint not reached, copied again in …` | the same, seen by the copier |
 | `copy … not copied: …`, then `units … copied again in …` | a copy the link or gateway failed; only what failed is tried again the same night, after twice as long each time |
 | `uplink: batch … not sent … :econnrefused` | no route to the store (no tunnel, store frozen) |
+| `no session opened, nothing written: {:moved, …}`, then `… taken as found, to be put back at …` | a selector another client moved: its store is refused until the selector has held one value for 24 hours. One refused for more than a few nights is a finding. |
 | `bytes skipped before the reply (stale transaction id)` | a late reply to an abandoned request, discarded |
 | `selector restore failed (attempt N) … :unreachable`, then `selectors restored and read back; nothing owed` | a put-back owed while the endpoint was down, settled when it returned. A restore that never settles is a finding. |
 

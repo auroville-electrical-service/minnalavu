@@ -324,7 +324,8 @@ defmodule Alavi.Copy.Copier do
                endpoint(state),
                meter.unit_id,
                meter.profile.name,
-               selectors(store, counts)
+               selectors(store, counts),
+               state.clock.()
              ) do
           {:ok, session, client} -> {{:ok, session}, client}
           {:error, reason, client} -> {{:error, reason}, client}

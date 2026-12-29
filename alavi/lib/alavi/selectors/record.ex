@@ -7,7 +7,9 @@ defmodule Alavi.Selectors.Record do
     may write with the value it held before the session's first write and the
     bound that value was checked against (`Alavi.Modbus.Selector.request/4`);
   - what was left (`left`): the value each selector was last restored to and
-    read back, by unit, model and name, which the next session must find.
+    read back, by unit, model and name, which the next session must find;
+  - what was found moved (`moved`): each selector found elsewhere than it was
+    left, the value found and since when (`Alavi.Selectors.Moved`).
 
   Each format is versioned. A file that does not parse whole, or names
   another endpoint, is refused, never read in part.
@@ -26,10 +28,13 @@ defmodule Alavi.Selectors.Record do
           model: Selector.model(),
           selectors: [selector(), ...]
         }
-  @type left :: %{{1..247, Selector.model(), Selector.name()} => 0..0xFFFF}
+  @type key :: {1..247, Selector.model(), Selector.name()}
+  @type left :: %{key() => 0..0xFFFF}
+  @type moved :: %{key() => {0..0xFFFF, since :: DateTime.t()}}
 
   @owed "alavi-selector-restore.v1"
   @left "alavi-selectors-left.v1"
+  @moved "alavi-selectors-moved.v1"
 
   @spec encode(t()) :: String.t()
   def encode(%__MODULE__{} = record) do
@@ -64,27 +69,41 @@ defmodule Alavi.Selectors.Record do
     do: Map.new(selectors, &{{unit, model, &1.name}, &1.value})
 
   @spec encode_left(endpoint(), left()) :: String.t()
-  def encode_left(endpoint, left) do
-    selectors =
-      left
-      |> Enum.sort()
-      |> Enum.map(fn {{unit, model, name}, value} ->
-        %{"unit_id" => unit, "model" => model, "name" => Atom.to_string(name), "value" => value}
-      end)
-
-    JSON.encode!(%{
-      "format" => @left,
-      "endpoint" => endpoint_json(endpoint),
-      "selectors" => selectors
-    })
-  end
+  def encode_left(endpoint, left),
+    do: encode_entries(@left, endpoint, for({key, value} <- left, do: entry_json(key, value)))
 
   # contract: test/alavi/selectors/record_test.exs "parse_left/2"
   @spec parse_left(binary(), endpoint()) :: {:ok, left()} | {:error, String.t()}
-  def parse_left(text, endpoint) do
+  def parse_left(text, endpoint), do: parse_entries(text, @left, endpoint, &left_entry/1)
+
+  @spec encode_moved(endpoint(), moved()) :: String.t()
+  def encode_moved(endpoint, moved) do
+    entries =
+      for {key, {value, since}} <- moved,
+          do: key |> entry_json(value) |> Map.put("since", DateTime.to_iso8601(since))
+
+    encode_entries(@moved, endpoint, entries)
+  end
+
+  # contract: test/alavi/selectors/record_test.exs "parse_moved/2"
+  @spec parse_moved(binary(), endpoint()) :: {:ok, moved()} | {:error, String.t()}
+  def parse_moved(text, endpoint), do: parse_entries(text, @moved, endpoint, &moved_entry/1)
+
+  defp encode_entries(format, endpoint, entries) do
+    JSON.encode!(%{
+      "format" => format,
+      "endpoint" => endpoint_json(endpoint),
+      "selectors" => Enum.sort_by(entries, &{&1["unit_id"], &1["model"], &1["name"]})
+    })
+  end
+
+  defp entry_json({unit, model, name}, value),
+    do: %{"unit_id" => unit, "model" => model, "name" => Atom.to_string(name), "value" => value}
+
+  defp parse_entries(text, format, endpoint, parse) do
     with {:ok, json} <- decode(text),
-         :ok <- header(json, @left, endpoint, []),
-         {:ok, entries} <- each(json["selectors"], &left_entry/1, :empty_allowed),
+         :ok <- header(json, format, endpoint, []),
+         {:ok, entries} <- each(json["selectors"], parse, :empty_allowed),
          :ok <- unique(Enum.map(entries, &elem(&1, 0))) do
       {:ok, Map.new(entries)}
     end
@@ -146,6 +165,23 @@ defmodule Alavi.Selectors.Record do
   end
 
   defp left_entry(e), do: {:error, "entry #{inspect(e)} is not unit_id, model, name and value"}
+
+  defp moved_entry(%{"since" => since} = e) do
+    with {:ok, {key, value}} <- left_entry(Map.delete(e, "since")),
+         {:ok, since} <- since(since),
+         do: {:ok, {key, {value, since}}}
+  end
+
+  defp moved_entry(e), do: {:error, "entry #{inspect(e)} has no since"}
+
+  defp since(text) when is_binary(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, 0} -> {:ok, at}
+      _ -> {:error, "since #{inspect(text)} is not a UTC time"}
+    end
+  end
+
+  defp since(since), do: {:error, "since #{inspect(since)} is not a string"}
 
   # Names are matched against the allowlist's atoms: text from disk never becomes an atom.
   defp name(model, name) do

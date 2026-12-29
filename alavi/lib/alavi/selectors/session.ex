@@ -5,8 +5,9 @@ defmodule Alavi.Selectors.Session do
   selectors it was opened on, and only once their values are saved to
   disk (`Alavi.Selectors.Store`) to be put back.
 
-  `open/6` reads each selector, refuses if one is not at the value the last
-  session left it at, then saves the values read. `set/5` writes one and
+  `open/7` reads each selector, refuses if one is not at the value the last
+  session left it at, unless it has been found at one other value for a day
+  (`Alavi.Selectors.Moved`), then saves the values read. `set/5` writes one and
   reads it back. `close/2` puts them back. `restore/3` does the same from
   the saved record alone, after a crash or a failed close: it writes back
   each selector not at its saved value, reads every one back, and only when
@@ -23,7 +24,7 @@ defmodule Alavi.Selectors.Session do
   require Logger
 
   alias Alavi.Modbus.{Client, Selector}
-  alias Alavi.Selectors.{Record, Store}
+  alias Alavi.Selectors.{Moved, Record, Store}
 
   @enforce_keys [:dir, :record]
   defstruct @enforce_keys
@@ -51,7 +52,7 @@ defmodule Alavi.Selectors.Session do
           | write_error()
           | {:store, Store.unreadable() | {:file, File.posix()}}
 
-  # contract: test/alavi/selectors/session_test.exs "open/6"
+  # contract: test/alavi/selectors/session_test.exs "open/7"
   @doc "`selectors`: each selector the session may write, with the bound its value is checked against."
   @spec open(
           Client.t(),
@@ -59,16 +60,17 @@ defmodule Alavi.Selectors.Session do
           Record.endpoint(),
           1..247,
           Selector.model(),
-          [{Selector.name(), integer()}, ...]
+          [{Selector.name(), integer()}, ...],
+          now :: DateTime.t()
         ) :: {:ok, t(), Client.t()} | {:error, open_error(), Client.t()}
-  def open(client, dir, endpoint, unit, model, selectors) do
+  def open(client, dir, endpoint, unit, model, selectors, now) do
     names = Enum.map(selectors, &elem(&1, 0))
 
     with :ok <- allowed(model, names),
          :none <- Store.owed(dir, endpoint),
          {:ok, left} <- left(dir, endpoint) do
       record = %Record{endpoint: endpoint, unit_id: unit, model: model, selectors: []}
-      found(read_all(client, record, selectors), left, dir)
+      found(read_all(client, record, selectors), left, dir, now)
     else
       {:ok, %Record{}} -> refused(endpoint, unit, :restore_owed, client)
       {:error, {:unreadable, _path, _why}} -> refused(endpoint, unit, :restore_owed, client)
@@ -133,8 +135,8 @@ defmodule Alavi.Selectors.Session do
     end)
   end
 
-  defp found({:ok, record, client}, left, dir) do
-    with :ok <- unmoved(record, left),
+  defp found({:ok, record, client}, left, dir, now) do
+    with :ok <- unmoved(record, left, dir, now),
          :ok <- restorable(record),
          :ok <- owe(dir, record) do
       {:ok, %__MODULE__{dir: dir, record: record}, client}
@@ -143,15 +145,42 @@ defmodule Alavi.Selectors.Session do
     end
   end
 
-  defp found({:error, reason, client}, _left, _dir), do: {:error, reason, client}
+  defp found({:error, reason, client}, _left, _dir, _now), do: {:error, reason, client}
 
   # A selector not where the last session left it means another client is
-  # using the meter, or has used it and left it moved.
-  defp unmoved(%Record{unit_id: unit, model: model, selectors: selectors}, left) do
-    case Enum.find(selectors, &(Map.get(left, {unit, model, &1.name}, &1.value) != &1.value)) do
-      nil -> :ok
-      s -> {:error, {:moved, s.name, s.value, left[{unit, model, s.name}]}}
+  # using the meter, or has used it and left it moved: only one it has not
+  # touched for a day is taken as found, and put back there.
+  defp unmoved(%Record{endpoint: endpoint} = record, left, dir, now) do
+    before = Store.moved(dir, endpoint)
+    moved = Moved.observed(before, left, Record.left(record), now)
+
+    with :ok <- keep_moved(dir, endpoint, before, moved),
+         do: held(record, left, moved, now)
+  end
+
+  defp keep_moved(_dir, _endpoint, moved, moved), do: :ok
+
+  defp keep_moved(dir, endpoint, _before, moved) do
+    case Store.keep_moved(dir, endpoint, moved) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:store, reason}}
     end
+  end
+
+  defp held(%Record{unit_id: unit, model: model, selectors: selectors} = record, left, moved, now) do
+    found = for s <- selectors, key = {unit, model, s.name}, seen = moved[key], do: {s, key, seen}
+
+    case Enum.find(found, fn {_s, _key, seen} -> not Moved.held?(seen, now) end) do
+      nil -> Enum.each(found, fn {s, key, seen} -> taken(record, s, left[key], seen) end)
+      {s, key, _seen} -> {:error, {:moved, s.name, s.value, left[key]}}
+    end
+  end
+
+  defp taken(%Record{endpoint: %{host: host, port: port}, unit_id: unit}, s, left, {_, since}) do
+    Logger.warning(
+      "alavi selectors #{host}:#{port} unit #{unit}: #{s.name} left at #{left}, found at " <>
+        "#{s.value} since #{since}: taken as found, to be put back at #{s.value}"
+    )
   end
 
   # A value with nothing to put back (`Selector.put_back/4`) is never moved

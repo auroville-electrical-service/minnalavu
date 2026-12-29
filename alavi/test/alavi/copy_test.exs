@@ -392,6 +392,31 @@ defmodule Alavi.CopyTest do
       assert last == midnight(Date.add(today(), -1))
     end
 
+    test "a store whose selector is found moved is refused, and copied once it has held for a day",
+         ctx do
+      {agent, clock} = clock!()
+
+      {sim, endpoint} =
+        start!(ctx, [meter_440(days: 1)], [meter(1, "elite_440")], clock, recheck_ms: 20)
+
+      {:done, _first} = night!()
+      {:ok, left} = Store.left(ctx.tmp_dir, endpoint)
+      key = {1, "elite_440", :history}
+      assert left[key] == 1
+
+      :ok = Simulator.select(sim, 1, 520, 2)
+      move!(agent, DateTime.add(@night, 1, :day))
+      {:done, _refused} = night!()
+      assert Store.left(ctx.tmp_dir, endpoint) == {:ok, left}
+      assert %{^key => {2, _since}} = Store.moved(ctx.tmp_dir, endpoint)
+
+      # A minute more: the next night's session may open sooner in its night.
+      move!(agent, @night |> DateTime.add(2, :day) |> DateTime.add(60))
+      {:done, _taken} = night!()
+      assert Store.left(ctx.tmp_dir, endpoint) == {:ok, %{left | key => 2}}
+      assert Store.owed(ctx.tmp_dir, endpoint) == :none
+    end
+
     test "Pollers.stop/2 mid-copy stops it at an entry boundary, session closed, " <>
            "nothing owed, and every poller stopped",
          ctx do

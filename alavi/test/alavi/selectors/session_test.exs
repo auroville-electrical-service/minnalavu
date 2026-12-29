@@ -13,6 +13,7 @@ defmodule Alavi.Selectors.SessionTest do
   @history 900
   @snapshot 1500
   @selectors [history: 6, snapshot: 52]
+  @now ~U[2026-11-16 12:00:00Z]
 
   # Two connections: a test that drops one and connects again would otherwise
   # race the simulator, which, like a one-connection gateway, refuses the new
@@ -23,8 +24,18 @@ defmodule Alavi.Selectors.SessionTest do
     %{sim: sim, client: client, dir: dir, endpoint: %{host: "127.0.0.1", port: port}}
   end
 
-  defp open(ctx, selectors \\ @selectors),
-    do: Session.open(ctx.client, ctx.dir, ctx.endpoint, 3, "elite_500", selectors)
+  defp open(ctx, selectors \\ @selectors, now \\ @now),
+    do: Session.open(ctx.client, ctx.dir, ctx.endpoint, 3, "elite_500", selectors, now)
+
+  # Both selectors left at 0 by a session that wrote them.
+  defp left_at_0(ctx) do
+    {:ok, session, client} = open(ctx)
+    {:ok, client} = Session.set(session, client, :history, 4, 6)
+    {:ok, :restored, client} = Session.close(session, client)
+    %{ctx | client: client}
+  end
+
+  defp hours(n), do: DateTime.add(@now, n, :hour)
 
   defp selector(client, address) do
     {:ok, [value], client} = Client.read(client, 3, :holding, address, 1)
@@ -33,7 +44,7 @@ defmodule Alavi.Selectors.SessionTest do
 
   defp owed(ctx), do: Store.owed(ctx.dir, ctx.endpoint)
 
-  describe "open/6" do
+  describe "open/7" do
     test "saves each selector's value to disk, writing nothing", ctx do
       :ok = Simulator.select(ctx.sim, 3, @snapshot, 9)
       assert {:ok, _session, client} = open(ctx)
@@ -79,6 +90,40 @@ defmodule Alavi.Selectors.SessionTest do
       assert {2, _} = selector(client, @history)
     end
 
+    test "a selector found moved, at one value for a day, is taken as found and put back there",
+         ctx do
+      ctx = left_at_0(ctx)
+      :ok = Simulator.select(ctx.sim, 3, @history, 2)
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:moved, :history, 2, 0}, _} = open(ctx, @selectors, hours(0))
+          assert {:error, {:moved, :history, 2, 0}, _} = open(ctx, @selectors, hours(23))
+          assert {:ok, session, client} = open(ctx, @selectors, hours(24))
+          {:ok, client} = Session.set(session, client, :history, 5, 6)
+          assert {:ok, :restored, client} = Session.close(session, client)
+          assert {2, _} = selector(client, @history)
+        end)
+
+      assert log =~ "history left at 0, found at 2 since 2026-11-16 12:00:00Z: taken as found"
+      assert {:ok, %{{3, "elite_500", :history} => 2}} = Store.left(ctx.dir, ctx.endpoint)
+      assert {:ok, _session, _client} = open(ctx, @selectors, hours(25))
+      assert Store.moved(ctx.dir, ctx.endpoint) == %{}
+    end
+
+    test "two selectors moved: refused until both have held for a day", ctx do
+      ctx = left_at_0(ctx)
+
+      capture_log(fn ->
+        :ok = Simulator.select(ctx.sim, 3, @history, 2)
+        assert {:error, {:moved, :history, 2, 0}, _} = open(ctx, @selectors, hours(0))
+        :ok = Simulator.select(ctx.sim, 3, @snapshot, 9)
+        assert {:error, {:moved, :history, 2, 0}, _} = open(ctx, @selectors, hours(12))
+        assert {:error, {:moved, :snapshot, 9, 0}, _} = open(ctx, @selectors, hours(24))
+        assert {:ok, _session, _client} = open(ctx, @selectors, hours(36))
+      end)
+    end
+
     test "with nothing left before, the values found are taken as the ones to put back", ctx do
       :ok = Simulator.select(ctx.sim, 3, @history, 2)
       assert {:ok, _session, _client} = open(ctx)
@@ -98,7 +143,15 @@ defmodule Alavi.Selectors.SessionTest do
 
       capture_log(fn ->
         assert {:error, :not_allowed, _} =
-                 Session.open(ctx.client, ctx.dir, ctx.endpoint, 3, "elite_300", history: 6)
+                 Session.open(
+                   ctx.client,
+                   ctx.dir,
+                   ctx.endpoint,
+                   3,
+                   "elite_300",
+                   [history: 6],
+                   @now
+                 )
       end)
 
       assert owed(ctx) == :none

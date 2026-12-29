@@ -95,4 +95,34 @@ defmodule Alavi.Selectors.RecordTest do
       assert {:error, _} = Record.parse_left(JSON.encode!(json), @endpoint)
     end
   end
+
+  describe "parse_moved/2" do
+    test "reads back what encode_moved/2 wrote" do
+      moved = %{{3, "elite_500", :history} => {2, ~U[2026-11-16 12:00:00.123Z]}}
+      assert Record.parse_moved(Record.encode_moved(@endpoint, moved), @endpoint) == {:ok, moved}
+    end
+
+    test "refuses what was left, and an entry with no UTC start" do
+      left = Record.encode_left(@endpoint, %{{3, "elite_500", :history} => 0})
+      assert {:error, _} = Record.parse_moved(left, @endpoint)
+
+      json =
+        @endpoint
+        |> Record.encode_moved(%{{3, "elite_500", :history} => {2, ~U[2026-11-16 12:00:00Z]}})
+        |> JSON.decode!()
+
+      [entry] = json["selectors"]
+
+      for entry <- [
+            Map.delete(entry, "since"),
+            %{entry | "since" => 5},
+            %{entry | "since" => "2026-11-16"},
+            %{entry | "since" => "2026-11-16T12:00:00+05:30"},
+            %{entry | "value" => -1}
+          ] do
+        text = JSON.encode!(%{json | "selectors" => [entry]})
+        assert {:error, _} = Record.parse_moved(text, @endpoint), inspect(entry)
+      end
+    end
+  end
 end

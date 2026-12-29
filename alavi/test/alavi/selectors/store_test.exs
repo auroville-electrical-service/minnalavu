@@ -113,4 +113,25 @@ defmodule Alavi.Selectors.StoreTest do
       assert File.read!(file(dir, ".left")) == "[]"
     end
   end
+
+  describe "moved/2" do
+    test "nothing at first; keep_moved/3 replaces", %{tmp_dir: dir} do
+      moved = %{{1, "elite_440", :history} => {2, ~U[2026-11-16 12:00:00Z]}}
+      sub = Path.join(dir, "selectors")
+      assert Store.moved(sub, @endpoint) == %{}
+      assert Store.keep_moved(sub, @endpoint, moved) == :ok
+      assert Store.moved(sub, @endpoint) == moved
+      assert Store.keep_moved(sub, @endpoint, %{}) == :ok
+      assert Store.moved(sub, @endpoint) == %{}
+    end
+
+    test "a torn file is passed over, logged, and replaced", %{tmp_dir: dir} do
+      moved = %{{1, "elite_440", :history} => {2, ~U[2026-11-16 12:00:00Z]}}
+      File.write!(file(dir, ".moved"), "{")
+      log = capture_log(fn -> assert Store.moved(dir, @endpoint) == %{} end)
+      assert log =~ "does not read whole"
+      assert Store.keep_moved(dir, @endpoint, moved) == :ok
+      assert Store.moved(dir, @endpoint) == moved
+    end
+  end
 end
