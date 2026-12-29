@@ -243,7 +243,8 @@ holds from, which may be in the past:
   only when `copy => true`: `register_endpoint` takes it optionally, off when
   left out, and `change_endpoint` requires it, so a change cannot switch
   copying off unseen. `retry_ms`, how soon a meter that gave no reading in a
-  round is read again, has no default in any of the four that set an
+  round is read again (until it has been silent at two of its slots in a row,
+  then at its slots only), has no default in any of the four that set an
   interval: register and change, endpoint and target. `trailing_crc` marks
   a gateway that appends the reply's RTU CRC inside a Modbus TCP frame
   (framing `tcp` only), so the collector takes such a reply without it;

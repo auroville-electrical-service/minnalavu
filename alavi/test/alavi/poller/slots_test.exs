@@ -3,7 +3,7 @@ defmodule Alavi.Poller.SlotsTest do
 
   import Alavi.PollerCase
 
-  alias Alavi.{LocalTime, MissedRead, Reading}
+  alias Alavi.{LocalTime, MissedRead, Poller, Reading}
 
   @moduletag :capture_log
 
@@ -68,6 +68,23 @@ defmodule Alavi.Poller.SlotsTest do
       tries > 1 -> until_read!(tries - 1)
       true -> flunk("no round read the meter")
     end
+  end
+
+  defp until_slots_only!(tries \\ 10) do
+    case round!() do
+      {_events, %{retrying: false} = schedule} -> schedule
+      _retrying when tries > 1 -> until_slots_only!(tries - 1)
+      _retrying -> flunk("still retried")
+    end
+  end
+
+  defp read_now! do
+    {:ok, test} = ExUnit.fetch_test_supervisor()
+    {_, pollers, _, _} = List.keyfind!(Supervisor.which_children(test), :pollers, 0)
+    [{_, poller, _, _}] = Supervisor.which_children(pollers)
+    {:ok, ref} = Poller.read_now(poller, [1])
+    assert_receive {:alavi_read, ^ref, events}, 2_000
+    events
   end
 
   defp at!, do: round!() |> elem(0) |> local_at()
@@ -175,6 +192,62 @@ defmodule Alavi.Poller.SlotsTest do
       assert {events, %{retrying: false, next_due_at: "2026-11-18T00:00:00" <> _}} = round!()
       refute Enum.any?(events, &match?(%MissedRead{}, &1))
       no_round!(700)
+    end
+
+    test "a silent meter is read at its slots only after its second, until it answers a read on demand" do
+      {sim, port} = start_sim!(:tcp)
+      :ok = Simulator.faults(sim, silent_units: [1])
+      {agent, clock} = clock!(~N[2026-11-17 10:07:00])
+      poll!(port, clock, %{"interval_ms" => @quarter, "retry_ms" => 300})
+
+      assert {_events, %{retrying: true}} = round!()
+      assert {_events, %{retrying: true}} = round!()
+
+      set!(agent, ~N[2026-11-17 10:15:00])
+      slots_only = until_slots_only!()
+      assert "2026-11-17T10:30:00" <> _ = slots_only.next_due_at
+      no_round!(700)
+
+      assert Enum.all?(read_now!(), &match?(%MissedRead{}, &1))
+      set!(agent, ~N[2026-11-17 10:30:00])
+      assert {[%MissedRead{} | _], %{retrying: false}} = round!()
+      no_round!(700)
+
+      Simulator.clear_faults(sim)
+      assert read?(read_now!())
+      :ok = Simulator.faults(sim, silent_units: [1])
+      set!(agent, ~N[2026-11-17 10:45:00])
+      assert {[%MissedRead{} | _], %{retrying: true}} = round!()
+    end
+
+    for {name, faults} <- [
+          {"some readings", [silent_reads: [{1, 201}]]},
+          {"a refused identity read", [refused_reads: [{{1, 0}, 2}], silent_reads: [{1, 19}]]}
+        ] do
+      test "a meter that stops answering after #{name} is retried however many slots pass" do
+        {sim, port} = start_sim!(:tcp)
+        :ok = Simulator.faults(sim, unquote(Macro.escape(faults)))
+        {agent, clock} = clock!(~N[2026-11-17 10:07:00])
+        poll!(port, clock, %{"interval_ms" => @quarter, "retry_ms" => 60_000})
+
+        for next <- [~N[2026-11-17 10:15:00], ~N[2026-11-17 10:30:00], ~N[2026-11-17 10:45:00]] do
+          assert {events, %{retrying: true}} = round!()
+          assert Enum.any?(events, &match?(%MissedRead{reason: :timeout}, &1))
+          set!(agent, next)
+        end
+      end
+    end
+
+    test "a silent meter whose endpoint cannot be reached is retried" do
+      {agent, clock} = clock!(~N[2026-11-17 10:07:00])
+      poll!(refusing_port!(), clock, %{"interval_ms" => @quarter, "retry_ms" => 300})
+
+      for minute <- [15, 30, 45] do
+        assert {[%MissedRead{reason: {:unreachable, _}} | _], %{retrying: true}} = round!()
+        set!(agent, NaiveDateTime.new!(~D[2026-11-17], Time.new!(10, minute, 0)))
+      end
+
+      assert {_events, %{retrying: true}} = round!()
     end
 
     test "a meter that answers only with exception replies is not retried before its slot" do

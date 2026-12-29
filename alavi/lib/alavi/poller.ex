@@ -8,7 +8,8 @@ defmodule Alavi.Poller do
 
   Rounds fall on each meter's slots of the collector's local wall clock, the
   first at once on start, with a retry after a round that got no answer
-  from a meter (`Alavi.Poller.Schedule`); no wait is longer than
+  from a meter, until it has been silent through two slots in a row
+  (`Alavi.Poller.Schedule`); no wait is longer than
   `recheck_ms`, so a clock set while waiting is seen within it. Each
   meter's next due time goes to the status at start and after each round
   (`Alavi.Status.schedule/3`).
@@ -23,9 +24,11 @@ defmodule Alavi.Poller do
   A read on demand (`read_now/2`) is a job of its own, run before the rest of
   a round under way, which then resumes where it stopped, unless a meter is
   overdue by its interval (`Alavi.Poller.Schedule.next/4`); it leaves when each
-  meter is next due as it was. Its events go to the status page as reads, not
-  as a round (`Alavi.Status.on_demand/2`), so that a round's outcomes stay a
-  whole chain's, and once they are recorded the uplink is nudged
+  meter is next due as it was, but a silent meter that answers it is retried
+  again after its later misses (`Alavi.Poller.Schedule.after_read/2`). Its
+  events go to the status page as reads, not as a round
+  (`Alavi.Status.on_demand/2`), so that a round's outcomes stay a whole
+  chain's, and once they are recorded the uplink is nudged
   (`Alavi.Uplink.nudge/1`).
 
   An owed selector restore (`Alavi.Selectors.Session.restore/3`), found on
@@ -687,9 +690,13 @@ defmodule Alavi.Poller do
   end
 
   defp step({:meter, meter}, state) do
-    {events, identified, reached, state} = poll_meter(meter, state)
+    {events, identified, unanswered, state} = poll_meter(meter, state)
     job = Job.polled(state.job, events, identified)
-    %{state | job: if(reached, do: job, else: Job.unreached(job, meter.unit_id))}
+
+    case unanswered do
+      nil -> %{state | job: job}
+      reason -> %{state | job: Job.unreached(job, meter.unit_id, reason)}
+    end
   end
 
   defp step({:names, identified}, state) do
@@ -825,7 +832,7 @@ defmodule Alavi.Poller do
     latency(state)
     nudge(state.uplink)
     send(pid, {:alavi_read, ref, events})
-    %{state | job: nil}
+    %{state | due: Schedule.after_read(state.due, job), job: nil}
   end
 
   # All of the endpoint's meters, though a run may be over only what an earlier
@@ -899,7 +906,8 @@ defmodule Alavi.Poller do
   defp nudge(uplink), do: Uplink.nudge(uplink)
 
   # The meter, with what it reported, when identified, for its names step,
-  # and whether it answered: a reading, or a reply that a retry cannot change.
+  # and why its reads stopped for want of an answer: nil when they did not, each
+  # giving a reading or a reply that a retry cannot change.
   defp poll_meter(meter, state) do
     case reach(meter, state) do
       {{:ok, seen}, state} ->
@@ -907,13 +915,13 @@ defmodule Alavi.Poller do
         {events, skip, state} = read_registers(meter, seen, state)
         recorded(events, state)
 
-        {events, {meter, seen, skip}, skip == nil, state}
+        {events, {meter, seen, skip}, skip, state}
 
       {{tag, reason, n, serial}, state} ->
         state = serial_read(state, meter, serial)
         events = missed_all(state, meter, serial, reason, n)
         recorded(events, state)
-        {events, nil, tag == :missed, state}
+        {events, nil, if(tag == :unreached, do: reason), state}
     end
   end
 
@@ -1253,8 +1261,9 @@ defmodule Alavi.Poller do
     end
   end
 
-  defp retried({:ok, words, client}, state, _read, n) do
-    {{:ok, words, n}, %{state | client: client, backoff: state.endpoint.reconnect_backoff_ms.min}}
+  defp retried({:ok, words, client}, state, {unit, _, _, _}, n) do
+    state = %{state | client: client, backoff: state.endpoint.reconnect_backoff_ms.min}
+    {{:ok, words, n}, answered(state, unit)}
   end
 
   # Closed on a connection that never sent a byte: the endpoint takes
@@ -1266,7 +1275,7 @@ defmodule Alavi.Poller do
     {{:skip_meter, {:unreachable, why}, n}, %{state | client: client, job: down(state.job, why)}}
   end
 
-  defp retried({:error, error, client}, state, read, n) do
+  defp retried({:error, error, client}, state, {unit, _, _, _} = read, n) do
     state = %{state | client: client}
 
     case Policy.next(error, n, retry_policy(state)) do
@@ -1281,9 +1290,14 @@ defmodule Alavi.Poller do
         {{:skip_meter, error, n}, state}
 
       :skip_register ->
-        {{:skip_register, error, n}, state}
+        {{:skip_register, error, n}, refused(state, unit, error)}
     end
   end
+
+  defp refused(state, unit, {:exception, _code}), do: answered(state, unit)
+  defp refused(state, _unit, _not_sent), do: state
+
+  defp answered(state, unit), do: %{state | job: Job.answered(state.job, unit)}
 
   defp retry_policy(%{job: %Job{kind: :watch}, endpoint: endpoint}), do: %{endpoint | retries: 0}
   defp retry_policy(%{endpoint: endpoint}), do: endpoint

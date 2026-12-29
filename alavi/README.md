@@ -144,7 +144,13 @@ A meter whose round missed reads for want of an answer (no answer, link
 down, busy), before or after some readings, is read again `retry_ms` after
 that round, or at its next slot if that comes first, until a round reads it
 whole; a meter that answers with exception replies, or is not the meter
-configured, is not.
+configured, is not. A meter that gives no answer at all through two of its
+slots in a row (at each slot's own round, and at the retries between) is then
+read at its slots only, until it answers a round or a read on demand: one that
+times out, stays busy, or whose gateway says it did not reply. A round that
+could not reach the endpoint does not count towards the two slots, and is
+always followed by a retry, so that a link coming back is noticed. The count
+is kept in memory: after a restart a silent meter is retried again.
 
 A meter's identity (product code, serial, energy unit setting) is read every
 round, before its registers. Readings carry the serial and product code read.

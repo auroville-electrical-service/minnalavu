@@ -41,10 +41,57 @@ defmodule Alavi.Poller.ScheduleTest do
   defp ran(times),
     do:
       Map.new(times, fn {unit, ms} ->
-        {unit, %{slot: Schedule.slot(local(ms), @intervals[unit]), retry_at: nil}}
+        slot = Schedule.slot(local(ms), @intervals[unit])
+        {unit, %{slot: slot, retry_at: nil, slot_round: true, silent_slots: 0}}
       end)
 
   defp retry(due, unit, at), do: put_in(due[unit].retry_at, at)
+
+  # A round over `meters` at `now`, ended at once; `outcomes` as `went/2` takes them.
+  defp round(due, meters, now, outcomes) do
+    round = Enum.reduce(outcomes, Job.poll_round(meters, now.monotonic), &went/2)
+    due |> Schedule.started(round, now) |> Schedule.after_round(round, now.monotonic)
+  end
+
+  defp read(due, meters, outcomes) do
+    {:ok, read} =
+      Job.read_on_demand(meters, Enum.map(meters, & &1.unit_id), 0, {self(), make_ref()})
+
+    Schedule.after_read(due, Enum.reduce(outcomes, read, &went/2))
+  end
+
+  defp went({unit, :whole}, job), do: Job.answered(job, unit)
+
+  defp went({unit, :cut_short}, job),
+    do: job |> Job.answered(unit) |> Job.unreached(unit, :timeout)
+
+  defp went({unit, reason}, job), do: Job.unreached(job, unit, reason)
+
+  @down {:unreachable, :econnrefused}
+
+  # Units 1 and 2 every 6 h, retried after 30 min.
+  defp slow_meters do
+    timing = %{"interval_ms" => 6 * 3_600_000, "retry_ms" => 1_800_000}
+    chain = [meter(1, "elite_440"), meter(2, "elite_440")]
+    hd(config!([endpoint(502, "tcp", chain, timing)]).endpoints).meters
+  end
+
+  defp hour(h), do: at(round(h * 3_600_000))
+  defp hour(h, wall), do: at(round(h * 3_600_000), round(wall * 3_600_000))
+
+  # When `meter` is next due, as hours of the local day at `now`, and whether on a retry.
+  defp due(due, meter, now) do
+    %{at: at, retrying: retrying} = Schedule.due_at(due[meter.unit_id], meter, now)
+    {NaiveDateTime.diff(at, @midnight, :millisecond) / 3_600_000, retrying}
+  end
+
+  # `meter` silent at the slots of 00:00 and 06:00, and so at its slots only.
+  defp slots_only(meter) do
+    [meter]
+    |> Schedule.start(hour(0))
+    |> round([meter], hour(0), %{meter.unit_id => :timeout})
+    |> round([meter], hour(6), %{meter.unit_id => :timeout})
+  end
 
   describe "next/4" do
     test "with nothing queued, a round starts over every meter due, in config order" do
@@ -168,7 +215,7 @@ defmodule Alavi.Poller.ScheduleTest do
       due = ran(%{1 => 120_000, 2 => 0, 3 => 0})
       back = at(0, 61_000)
 
-      assert Schedule.started(due, Job.poll_round([m1], 0), back)[1] == due[1]
+      assert Schedule.started(due, Job.poll_round([m1], 0), back)[1].slot == due[1].slot
     end
   end
 
@@ -434,7 +481,7 @@ defmodule Alavi.Poller.ScheduleTest do
     test "a meter not reached retries a retry interval after the round ended; one reached does not" do
       [m1, _m2, m3] = meters()
       due = ran(%{1 => 0, 2 => 0, 3 => 0}) |> retry(1, 100) |> retry(2, 200)
-      round = [m1, m3] |> Job.poll_round(0) |> Job.unreached(3)
+      round = [m1, m3] |> Job.poll_round(0) |> Job.unreached(3, :timeout)
 
       after_ = Schedule.after_round(due, round, 5_000)
       assert after_[1].retry_at == nil
@@ -453,6 +500,157 @@ defmodule Alavi.Poller.ScheduleTest do
 
       assert {:start, %Job{meters: [^m3], started: 12_000}} =
                Schedule.next([], at(12_000), due, [m1, m2, m3])
+    end
+
+    for reason <- [:timeout, {:exception, 0x0B}, {:exception, 0x06}, :malformed_response] do
+      test "a meter silent (#{inspect(reason)}) is retried until its second slot's round fails too, then at its slots only" do
+        [m1, _m2] = slow_meters()
+        silent = %{1 => unquote(Macro.escape(reason))}
+
+        due = round(Schedule.start([m1], hour(0)), [m1], hour(0), silent)
+        assert due(due, m1, hour(0)) == {0.5, true}
+
+        due = Enum.reduce(1..11, due, &round(&2, [m1], hour(&1 / 2), silent))
+        assert due(due, m1, hour(5.5)) == {6.0, true}
+
+        due = round(due, [m1], hour(6), silent)
+        assert due(due, m1, hour(6)) == {12.0, false}
+        assert Schedule.next([], hour(6.5), due, [m1]) == {:wait, 19_800_000}
+
+        due = round(due, [m1], hour(12), silent)
+        assert due(due, m1, hour(12)) == {18.0, false}
+      end
+    end
+
+    for answer <- [:whole, :cut_short] do
+      test "one answer (#{answer}) puts a meter on its slots only back to two slots of retries" do
+        [m1, _m2] = slow_meters()
+        due = round(slots_only(m1), [m1], hour(12), %{1 => unquote(answer)})
+
+        assert due(due, m1, hour(12)) ==
+                 unquote(if answer == :whole, do: {18.0, false}, else: {12.5, true})
+
+        due = round(due, [m1], hour(18), %{1 => :timeout})
+        assert due(due, m1, hour(18)) == {18.5, true}
+        due = round(due, [m1], hour(24), %{1 => :timeout})
+        assert due(due, m1, hour(24)) == {30.0, false}
+      end
+    end
+
+    test "an answer to a retry between two silent slots starts the count again" do
+      [m1, _m2] = slow_meters()
+
+      due =
+        [m1]
+        |> Schedule.start(hour(0))
+        |> round([m1], hour(0), %{1 => :timeout})
+        |> round([m1], hour(0.5), %{1 => :whole})
+        |> round([m1], hour(6), %{1 => :timeout})
+
+      assert due(due, m1, hour(6)) == {6.5, true}
+    end
+
+    for reason <- [@down, :closed, {:socket, :econnreset}] do
+      test "an endpoint not reached (#{inspect(reason)}) is retried however long, and counts no slot" do
+        [m1, _m2] = slow_meters()
+        down = %{1 => unquote(Macro.escape(reason))}
+
+        due =
+          Enum.reduce(0..4, Schedule.start([m1], hour(0)), &round(&2, [m1], hour(&1 * 6), down))
+
+        assert due(due, m1, hour(24)) == {24.5, true}
+
+        due = round(due, [m1], hour(30), %{1 => :timeout})
+        assert due(due, m1, hour(30)) == {30.5, true}
+      end
+    end
+
+    test "a meter on its slots only is retried while its endpoint is not reached, and once when it is back" do
+      [m1, _m2] = slow_meters()
+      due = round(slots_only(m1), [m1], hour(12), %{1 => @down})
+      assert due(due, m1, hour(12)) == {12.5, true}
+
+      due = round(due, [m1], hour(12.5), %{1 => @down})
+      assert due(due, m1, hour(12.5)) == {13.0, true}
+
+      due = round(due, [m1], hour(13), %{1 => :timeout})
+      assert due(due, m1, hour(13)) == {18.0, false}
+    end
+
+    test "each meter of an endpoint is counted by its own answers" do
+      [m1, m2] = ms = slow_meters()
+
+      due =
+        ms
+        |> Schedule.start(hour(0))
+        |> round(ms, hour(0), %{1 => :whole, 2 => :timeout})
+        |> round([m2], hour(0.5), %{2 => :timeout})
+        |> round(ms, hour(6), %{1 => :timeout, 2 => :timeout})
+
+      assert due(due, m1, hour(6)) == {6.5, true}
+      assert due(due, m2, hour(6)) == {12.0, false}
+    end
+
+    test "a meter whose interval is no longer than its retry interval is retried however long silent" do
+      timing = %{"interval_ms" => 60_000, "retry_ms" => 60_000}
+      [m1] = hd(config!([endpoint(502, "tcp", [meter(1, "elite_440")], timing)]).endpoints).meters
+      minutes = fn due, m -> round(due, [m1], at(m * 60_000), %{1 => :timeout}) end
+      due = Enum.reduce(0..5, Schedule.start([m1], at(0)), &minutes.(&2, &1))
+
+      assert due[1].retry_at == 360_000
+    end
+
+    test "slots passed by a clock set forward count as the one that is read" do
+      [m1, _m2] = slow_meters()
+      due = round(Schedule.start([m1], hour(0)), [m1], hour(0), %{1 => :whole})
+
+      due = round(due, [m1], hour(1, 19), %{1 => :timeout})
+      assert due(due, m1, hour(1, 19)) == {19.5, true}
+      due = round(due, [m1], hour(6, 24), %{1 => :timeout})
+      assert due(due, m1, hour(6, 24)) == {30.0, false}
+    end
+
+    test "rounds in slots a clock set back passes again are retries, and count no slot" do
+      [m1, _m2] = slow_meters()
+      due = round(Schedule.start([m1], hour(12)), [m1], hour(12), %{1 => :timeout})
+
+      due = round(due, [m1], hour(12.5, 1), %{1 => :timeout})
+      due = round(due, [m1], hour(17.5, 6), %{1 => :timeout})
+      due = round(due, [m1], hour(23.5, 12), %{1 => :timeout})
+      assert due(due, m1, hour(23.5, 12)) == {12.5, true}
+
+      due = round(due, [m1], hour(29.5, 18), %{1 => :timeout})
+      assert due(due, m1, hour(29.5, 18)) == {24.0, false}
+    end
+  end
+
+  describe "after_read/2" do
+    for answer <- [:whole, :cut_short] do
+      test "an answer (#{answer}) leaves the meter due at its slot, retried again after a miss there" do
+        [m1, _m2] = slow_meters()
+        due = read(slots_only(m1), [m1], %{1 => unquote(answer)})
+        assert due(due, m1, hour(7)) == {12.0, false}
+
+        due = round(due, [m1], hour(12), %{1 => :timeout})
+        assert due(due, m1, hour(12)) == {12.5, true}
+      end
+    end
+
+    for reason <- [:timeout, @down] do
+      test "a read not answered (#{inspect(reason)}) changes nothing, before or after the second slot" do
+        [m1, _m2] = slow_meters()
+        missed = %{1 => unquote(Macro.escape(reason))}
+        first = round(Schedule.start([m1], hour(0)), [m1], hour(0), %{1 => :timeout})
+
+        assert read(first, [m1], missed) == first
+        assert read(slots_only(m1), [m1], missed) == slots_only(m1)
+      end
+    end
+
+    test "only the meters read are changed" do
+      [m1, m2] = slow_meters()
+      due = Map.merge(slots_only(m1), slots_only(m2))
+      assert read(due, [m1], %{1 => :whole})[2] == due[2]
     end
   end
 

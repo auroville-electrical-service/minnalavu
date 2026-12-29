@@ -48,6 +48,7 @@ defmodule Alavi.Poller.Job do
     :not_before,
     :held,
     :copy,
+    :answered,
     :unreached,
     :probe_left,
     :watch
@@ -64,6 +65,13 @@ defmodule Alavi.Poller.Job do
   reads stopped (`nil` when they did not), for its names step.
   """
   @type identified :: {Meter.t(), Identity.observed(), term()}
+  @typedoc """
+  How a meter's step went. `:answered`: every read got a reply, if only an
+  exception a retry cannot change. The rest missed reads for want of an answer:
+  `:cut_short` after some answer, `:silent` with none, `:unreachable` with none
+  because the connection failed, which says nothing about the meter.
+  """
+  @type outcome :: :answered | :cut_short | :silent | :unreachable
   @type step ::
           {:meter, Meter.t()}
           | {:names, identified()}
@@ -84,7 +92,8 @@ defmodule Alavi.Poller.Job do
           not_before: integer() | nil,
           held: held() | nil,
           copy: Run.t() | nil,
-          unreached: [1..247],
+          answered: MapSet.t(1..247),
+          unreached: %{(1..247) => term()},
           probe_left: [1..247],
           watch: Watch.t() | nil
         }
@@ -105,7 +114,8 @@ defmodule Alavi.Poller.Job do
       not_before: nil,
       held: nil,
       copy: nil,
-      unreached: [],
+      answered: MapSet.new(),
+      unreached: %{},
       probe_left: [],
       watch: nil
     }
@@ -208,15 +218,37 @@ defmodule Alavi.Poller.Job do
   defp named(:poll_round, identified), do: List.wrap(identified)
   defp named(:read_on_demand, _identified), do: []
 
-  # contract: test/alavi/poller/job_test.exs "unreached/2"
+  @doc """
+  The meter at `unit` answered a request, with data or with an exception reply
+  of its own, not a busy or gateway one.
+  """
+  @spec answered(t(), 1..247) :: t()
+  def answered(%__MODULE__{} = job, unit), do: %{job | answered: MapSet.put(job.answered, unit)}
+
   @doc """
   The meter at `unit` missed reads in its step for want of an answer, before
   or after readings: a timeout, a lost or refused connection, or a busy or
   gateway exception that ended the meter's reads (`Alavi.Poller.Policy`),
-  not exception replies alone.
+  not exception replies alone. `reason` is what ended its reads.
   """
-  @spec unreached(t(), 1..247) :: t()
-  def unreached(%__MODULE__{} = job, unit), do: %{job | unreached: [unit | job.unreached]}
+  @spec unreached(t(), 1..247, term()) :: t()
+  def unreached(%__MODULE__{} = job, unit, reason),
+    do: %{job | unreached: Map.put(job.unreached, unit, reason)}
+
+  # contract: test/alavi/poller/job_test.exs "outcome/2"
+  @doc "How the step of the meter at `unit` went, once it is done."
+  @spec outcome(t(), 1..247) :: outcome()
+  def outcome(%__MODULE__{answered: answered, unreached: unreached}, unit) do
+    case unreached do
+      %{^unit => reason} -> if unit in answered, do: :cut_short, else: unanswered(reason)
+      _reached -> :answered
+    end
+  end
+
+  defp unanswered({:unreachable, _reason}), do: :unreachable
+  defp unanswered({:socket, _reason}), do: :unreachable
+  defp unanswered(:closed), do: :unreachable
+  defp unanswered(_reason), do: :silent
 
   @doc "The names step done."
   @spec named(t()) :: t()

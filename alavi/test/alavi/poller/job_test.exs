@@ -52,15 +52,28 @@ defmodule Alavi.Poller.JobTest do
     end
   end
 
-  describe "unreached/2" do
-    test "names each meter the round got no answer from, and none until told" do
-      [m1, m2] = meters()
-      job = Job.poll_round([m1, m2], 0)
+  describe "outcome/2" do
+    test "a meter whose reads were not ended for want of an answer has answered" do
+      job = meters() |> Job.poll_round(0) |> Job.answered(1) |> Job.unreached(2, :timeout)
+      assert Job.outcome(job, 1) == :answered
+    end
 
-      assert job.unreached == []
+    test "one that stopped answering is cut short, whatever stopped it" do
+      job = meters() |> Job.poll_round(0) |> Job.answered(1)
 
-      assert job |> Job.unreached(2) |> Job.unreached(1) |> Map.fetch!(:unreached) |> Enum.sort() ==
-               [1, 2]
+      for reason <- [:timeout, {:exception, 0x0B}, {:unreachable, :timeout}],
+          do: assert(job |> Job.unreached(1, reason) |> Job.outcome(1) == :cut_short)
+    end
+
+    test "one that never answered is silent, or unreachable when the connection failed" do
+      job = Job.poll_round(meters(), 0)
+      outcome = fn reason -> job |> Job.unreached(1, reason) |> Job.outcome(1) end
+
+      for reason <- [:timeout, {:exception, 0x0B}, {:exception, 0x06}, :malformed_response],
+          do: assert(outcome.(reason) == :silent)
+
+      for reason <- [{:unreachable, :timeout}, {:socket, :econnreset}, :closed],
+          do: assert(outcome.(reason) == :unreachable)
     end
   end
 

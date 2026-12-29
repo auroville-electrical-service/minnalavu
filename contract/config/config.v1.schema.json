@@ -94,7 +94,7 @@
           "$ref": "#/$defs/ms"
         },
         "retry_ms": {
-          "description": "After a round in which a meter gave no reading (no answer, not an exception reply), how long until it is read again, unless its next round comes first; and so on until it answers. A meter may give its own.",
+          "description": "After a round in which a meter gave no reading (no answer, not an exception reply), how long until it is read again, unless its next round comes first; and so on until it answers, or has been silent at two of its rounds from midnight in a row, when it is read at those only. A meter may give its own.",
           "$ref": "#/$defs/ms"
         },
         "copy": {

@@ -13,7 +13,19 @@ defmodule Alavi.Poller.Schedule do
   after a clock set back nothing is due until a later slot. A meter whose
   round missed reads from it for want of an answer (`after_round/3`), is
   due again a retry interval after that round ended, on the monotonic clock,
-  or at its next slot if that comes first, until a round reads it whole.
+  or at its next slot if that comes first, until a round reads it whole or it
+  has been silent through two of its slots in a row; from then it is due at its
+  slots only.
+
+  A slot was silent when the round started in it, the first in that slot and
+  not a retry, ended with no answer at all from the meter
+  (`Alavi.Poller.Job.outcome/2`). Any answer, in a round or in a read on demand
+  (`after_read/2`), starts the count again. A round that could not reach the
+  endpoint says nothing about the meter: it leaves the count as it was, and is
+  always followed by a retry, so that an endpoint is noticed when it comes
+  back; a meter still silent then, after two silent slots, gets no other.
+  A meter whose interval is no longer than its retry interval is always
+  retried: its next slot comes before the retry.
   """
 
   # contract: test/alavi/poller/schedule_test.exs "next/4"
@@ -36,9 +48,16 @@ defmodule Alavi.Poller.Schedule do
 
   @typedoc """
   A meter's last slot a round started in, and when it is due again for a
-  retry (monotonic milliseconds), nil when it is not on one.
+  retry (monotonic milliseconds), nil when it is not on one. `slot_round`:
+  whether its last round was the first in its slot, not a retry.
+  `silent_slots`: how many of its slots in a row were silent.
   """
-  @type meter_due :: %{slot: integer(), retry_at: integer() | nil}
+  @type meter_due :: %{
+          slot: integer(),
+          retry_at: integer() | nil,
+          slot_round: boolean(),
+          silent_slots: non_neg_integer()
+        }
 
   @typedoc "When each meter, by unit ID, is due."
   @type due :: %{(unit_id :: 1..247) => meter_due()}
@@ -58,6 +77,9 @@ defmodule Alavi.Poller.Schedule do
   @overdue_ranks [:restore, :poll_round, :read_on_demand, :watch, :probe, :copy]
 
   @reads_max 8
+
+  # Silent slots in a row after which a meter is no longer retried.
+  @silent_slots_max 2
 
   # The local wall clock's start, from which slots are counted.
   @epoch ~N[0000-01-01 00:00:00]
@@ -93,9 +115,12 @@ defmodule Alavi.Poller.Schedule do
   # contract: test/alavi/poller/schedule_test.exs "start/2"
   @doc "When `meters` are due on a poller's start: every one at once, for the slot it is in."
   @spec start([Meter.t()], now()) :: due()
-  def start(meters, now),
-    do:
-      Map.new(meters, &{&1.unit_id, %{slot: slot(now.local, &1.interval_ms) - 1, retry_at: nil}})
+  def start(meters, now) do
+    Map.new(meters, fn %Meter{unit_id: unit, interval_ms: interval_ms} ->
+      slot = slot(now.local, interval_ms) - 1
+      {unit, %{slot: slot, retry_at: nil, slot_round: false, silent_slots: 0}}
+    end)
+  end
 
   # contract: test/alavi/poller/schedule_test.exs "queue_read/2"
   @doc """
@@ -140,23 +165,53 @@ defmodule Alavi.Poller.Schedule do
   @spec started(due(), Job.t(), now()) :: due()
   def started(due, %Job{kind: :poll_round, meters: meters}, now) do
     Enum.reduce(meters, due, fn %Meter{unit_id: unit} = meter, due ->
-      Map.update!(due, unit, &%{&1 | slot: max(&1.slot, slot(now.local, meter.interval_ms))})
+      slot = slot(now.local, meter.interval_ms)
+      Map.update!(due, unit, &%{&1 | slot: max(&1.slot, slot), slot_round: slot > &1.slot})
     end)
   end
 
   # contract: test/alavi/poller/schedule_test.exs "after_round/3"
   @doc """
   When each meter is due once `round` has ended, at `ended` (monotonic
-  milliseconds): a meter the round did not reach (`Alavi.Poller.Job.unreached/2`)
-  a retry interval later, or at its next slot; the others at their next slot.
+  milliseconds): a meter that missed reads for want of an answer a retry
+  interval later, or at its next slot, unless it has now been silent through
+  two slots in a row; the others at their next slot.
   """
   @spec after_round(due(), Job.t(), integer()) :: due()
-  def after_round(due, %Job{kind: :poll_round, meters: meters, unreached: unreached}, ended) do
+  def after_round(due, %Job{kind: :poll_round, meters: meters} = round, ended) do
     Enum.reduce(meters, due, fn %Meter{unit_id: unit} = meter, due ->
-      retry_at = if unit in unreached, do: ended + meter.retry_ms
-      Map.update!(due, unit, &%{&1 | retry_at: retry_at})
+      Map.update!(due, unit, &after_step(&1, Job.outcome(round, unit), meter, ended))
     end)
   end
+
+  # contract: test/alavi/poller/schedule_test.exs "after_read/2"
+  @doc """
+  When each meter is due once the read on demand `read` has ended: as it was,
+  but the silent slots of one that answered count from none again. One that
+  did not answer is as it was.
+  """
+  @spec after_read(due(), Job.t()) :: due()
+  def after_read(due, %Job{kind: :read_on_demand, meters: meters} = read) do
+    meters
+    |> Enum.filter(&(Job.outcome(read, &1.unit_id) in [:answered, :cut_short]))
+    |> Enum.reduce(due, &put_in(&2[&1.unit_id].silent_slots, 0))
+  end
+
+  defp after_step(d, outcome, meter, ended) do
+    d = %{d | silent_slots: silent_slots(d, outcome)}
+    %{d | retry_at: if(retry?(outcome, d, meter), do: ended + meter.retry_ms)}
+  end
+
+  defp silent_slots(%{slot_round: true} = d, :silent), do: d.silent_slots + 1
+  defp silent_slots(d, outcome) when outcome in [:silent, :unreachable], do: d.silent_slots
+  defp silent_slots(_d, _answered), do: 0
+
+  defp retry?(:answered, _d, _meter), do: false
+
+  defp retry?(:silent, d, meter),
+    do: d.silent_slots < @silent_slots_max or meter.interval_ms <= meter.retry_ms
+
+  defp retry?(outcome, _d, _meter) when outcome in [:cut_short, :unreachable], do: true
 
   # contract: test/alavi/poller/schedule_test.exs "due_at/3"
   @doc """

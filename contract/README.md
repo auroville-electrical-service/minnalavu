@@ -73,7 +73,9 @@ What the collector and the server share. Nothing else is shared between them.
   `copy` says whether its meters' stored entries are copied in it. A meter's
   rounds fall at multiples of its `interval_ms` from local midnight, and
   after a round that gave it no reading it is read again after `retry_ms`,
-  unless its next round comes first; a meter may give its own of either.
+  unless its next round comes first; one silent through two such rounds in a
+  row is read at those only, until it answers. A meter may give its own of
+  either.
 - `tools/`: scripts that compute fixtures independently of any collector.
   `register_decode.py` writes `register-decode.v1.json`
   (`uv run --script contract/tools/register_decode.py`, from the repo root),
