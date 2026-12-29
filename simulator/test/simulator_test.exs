@@ -69,6 +69,17 @@ defmodule SimulatorTest do
       assert send_pdu(socket, 4, <<6, 801::16, 3::16>>) == <<6, 801::16, 3::16>>
     end
 
+    test "a two-byte miss is 0B alone under its unit byte, as many times as set, and other reads are answered" do
+      {sim, port} = start_sim!()
+      Simulator.faults(sim, two_byte_misses: [{{1, 199}, {2, 7}}])
+      {:ok, socket} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
+
+      assert request(socket, 1, 1) == <<1::16, 0::16, 2::16, 7, 0x0B>>
+      assert <<2::16, 0::16, _::16, 1, 3, _::binary>> = request(socket, 2, 1, 201)
+      assert request(socket, 3, 1) == <<3::16, 0::16, 2::16, 7, 0x0B>>
+      assert <<4::16, 0::16, _::16, 1, 3, _::binary>> = request(socket, 4, 1)
+    end
+
     test "an unanswered request gets nothing, as many times as set, and a write is not applied" do
       {sim, port} = start_sim!()
       Simulator.faults(sim, unanswered: [{{1, 801}, 1}])
@@ -173,9 +184,9 @@ defmodule SimulatorTest do
     reply
   end
 
-  # A read of two holding registers at 199, and the whole reply to it.
-  defp request(socket, tid, unit) do
-    :ok = :gen_tcp.send(socket, <<tid::16, 0::16, 6::16, unit, 3, 199::16, 2::16>>)
+  # A read of two holding registers, and the whole reply to it.
+  defp request(socket, tid, unit, address \\ 199) do
+    :ok = :gen_tcp.send(socket, <<tid::16, 0::16, 6::16, unit, 3, address::16, 2::16>>)
     {:ok, <<_::binary-size(4), len::16>> = header} = :gen_tcp.recv(socket, 6, 1_000)
     {:ok, rest} = :gen_tcp.recv(socket, len, 1_000)
     header <> rest

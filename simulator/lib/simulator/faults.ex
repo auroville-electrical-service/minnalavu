@@ -34,6 +34,9 @@ defmodule Simulator.Faults do
     one of these `{unit_id, address}` are answered with exception 0B, as a
     gateway that did not reach the meter, and a write is not applied; each
     counts `n` down.
+  - `two_byte_misses`: as `gateway_misses`, for `{n, unit}` in place of `n`,
+    but each reply is a two-byte one framed under `unit`, as in
+    `two_byte_replies`.
   - `unanswered`: the next `n` requests, read or write, that start at one of
     these `{unit_id, address}` go unanswered, and a write is not applied;
     each counts `n` down.
@@ -52,6 +55,7 @@ defmodule Simulator.Faults do
             dropped_requests: MapSet.new(),
             padded_replies: %{},
             gateway_misses: %{},
+            two_byte_misses: %{},
             unanswered: %{},
             busy: false,
             bad_crc: false,
@@ -69,6 +73,7 @@ defmodule Simulator.Faults do
           dropped_requests: MapSet.t({1..247, 0..0xFFFF}),
           padded_replies: %{optional({1..247, 0..0xFFFF}) => non_neg_integer()},
           gateway_misses: %{optional({1..247, 0..0xFFFF}) => non_neg_integer()},
+          two_byte_misses: %{optional({1..247, 0..0xFFFF}) => {pos_integer(), 0..255}},
           unanswered: %{optional({1..247, 0..0xFFFF}) => non_neg_integer()},
           busy: boolean(),
           bad_crc: boolean(),

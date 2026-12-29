@@ -65,6 +65,14 @@ defmodule Simulator.Server do
   end
 
   def handle_call({:respond, unit_id, <<_fc, address::16, _::binary>>}, _from, state)
+      when is_map_key(state.faults.two_byte_misses, {unit_id, address}) do
+    {{n, as}, misses} = Map.pop!(state.faults.two_byte_misses, {unit_id, address})
+    misses = if n > 1, do: Map.put(misses, {unit_id, address}, {n - 1, as}), else: misses
+    faults = %{state.faults | two_byte_misses: misses}
+    {:reply, {{:reply_as, as, <<0x0B>>}, faults}, %{state | faults: faults}}
+  end
+
+  def handle_call({:respond, unit_id, <<_fc, address::16, _::binary>>}, _from, state)
       when is_map_key(state.faults.unanswered, {unit_id, address}) and
              :erlang.map_get({unit_id, address}, state.faults.unanswered) > 0 do
     left = Map.update!(state.faults.unanswered, {unit_id, address}, &(&1 - 1))

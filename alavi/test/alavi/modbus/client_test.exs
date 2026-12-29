@@ -225,6 +225,35 @@ defmodule Alavi.Modbus.ClientTest do
     end
   end
 
+  describe "two_byte_misses/2" do
+    test "tcp: a selector write answered with a two-byte 0B is not sent again, and closes" do
+      {:ok, day} = Selector.request("elite_440", :load_survey_day, 8, 35)
+
+      for {byte, reason} <- [{7, :unexpected_response}, {8, :echo_mismatch}] do
+        {:ok, client} = crc_client(reply_once(tcp_reply(byte, <<0x0B>>)), false)
+        client = client |> Client.gateway_retries(1) |> Client.two_byte_misses(true)
+
+        assert {:error, ^reason, %Client{socket: nil, transaction_id: 1}} =
+                 Client.write_selector(client, 8, day)
+      end
+    end
+
+    test "tcp: any other reply that is not the read's stays what it was" do
+      for {unit, pdu, reason} <- [
+            {7, <<0x0A>>, :unexpected_response},
+            {7, <<0x83, 0x0B>>, :unexpected_response},
+            {1, <<0x0A>>, :malformed_response},
+            {1, <<3, 0>>, :malformed_response}
+          ] do
+        {:ok, client} = crc_client(reply_once(tcp_reply(unit, pdu)), false)
+        client = client |> Client.gateway_retries(1) |> Client.two_byte_misses(true)
+
+        assert {:error, ^reason, %Client{transaction_id: 1}} =
+                 Client.read(client, 1, :holding, 0, 1)
+      end
+    end
+  end
+
   describe "read_again/5" do
     test "a read not answered is sent again on the same connection, up to gateway_retries" do
       ctx = start_chain(:tcp)

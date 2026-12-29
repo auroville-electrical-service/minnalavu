@@ -17,6 +17,7 @@ defmodule Alavi.Modbus.Client do
     :max_timeouts,
     trailing_crc: false,
     gateway_retries: 0,
+    two_byte_misses: false,
     transaction_id: 0,
     timeouts: 0,
     buffer: <<>>,
@@ -30,7 +31,8 @@ defmodule Alavi.Modbus.Client do
   `trailing_crc`, whether a TCP reply may carry its RTU CRC past its PDU;
   `gateway_retries`, how many times a request the gateway answers with
   exception 0A or 0B (it did not reach the meter) is sent again
-  (`gateway_retries/2`).
+  (`gateway_retries/2`); `two_byte_misses`, whether a read takes a gateway's
+  two-byte reply as exception 0B (`two_byte_misses/2`).
   """
   @type t :: %__MODULE__{
           socket: :gen_tcp.socket() | nil,
@@ -39,6 +41,7 @@ defmodule Alavi.Modbus.Client do
           max_timeouts: pos_integer(),
           trailing_crc: boolean(),
           gateway_retries: non_neg_integer(),
+          two_byte_misses: boolean(),
           transaction_id: Framing.transaction_id(),
           timeouts: non_neg_integer(),
           buffer: binary(),
@@ -140,6 +143,18 @@ defmodule Alavi.Modbus.Client do
   @spec gateway_retries(t(), non_neg_integer()) :: t()
   def gateway_retries(%__MODULE__{} = client, retries) when retries >= 0,
     do: %{client | gateway_retries: retries}
+
+  # contract: test/alavi/modbus/client_test.exs "two_byte_misses/2"
+  @doc """
+  From now on, whether a read answered with 0B alone, no function code before
+  it and under whatever unit byte, fails as exception 0B, which is what the
+  gateway means by it, and so is sent again under `gateway_retries/2`. Such a
+  reply is otherwise `:unexpected_response`, or `:malformed_response` under
+  the unit asked. A write never takes it so.
+  """
+  @spec two_byte_misses(t(), boolean()) :: t()
+  def two_byte_misses(%__MODULE__{} = client, on) when is_boolean(on),
+    do: %{client | two_byte_misses: on}
 
   # contract: test/alavi/modbus/client_test.exs "take_anomalies/1"
   @spec take_anomalies(t()) :: {[anomaly()], t()}
@@ -265,9 +280,13 @@ defmodule Alavi.Modbus.Client do
     case result do
       {:ok, words} -> {:ok, words, %{client | timeouts: 0}}
       {:error, {:exception, _} = reason} -> fail(client, reason)
-      {:error, reason} -> client |> rejected(unit_id, reason, pdu) |> malformed(reason)
+      {:error, reason} -> client |> rejected(unit_id, reason, pdu) |> malformed(reason, pdu)
     end
   end
+
+  # Refused in step is a gateway's two-byte reply, and nothing else.
+  defp parse({:error, {:in_step, _}, %{two_byte_misses: true} = client}, _unit, _table, _count),
+    do: fail(client, {:exception, 0x0B})
 
   # A read refused in step keeps the connection: a retry may be answered on it.
   defp parse({:error, {:in_step, reason}, client}, _unit_id, _table, _count),
@@ -275,14 +294,17 @@ defmodule Alavi.Modbus.Client do
 
   defp parse({:error, reason, client}, _unit_id, _table, _count), do: fail(client, reason)
 
+  defp malformed(%{two_byte_misses: true} = client, _reason, <<0x0B>>),
+    do: fail(client, {:exception, 0x0B})
+
   # A TCP reply is taken whole by its length, under the request's transaction
   # id and unit, so one that does not parse (a gateway's trailing bytes) leaves
   # the stream in step: a retry may be answered on it. An RTU frame has no id
   # to tell a retry's reply from what this one left behind.
-  defp malformed(%{framing: :tcp} = client, reason),
+  defp malformed(%{framing: :tcp} = client, reason, _pdu),
     do: {:error, reason, %{client | timeouts: 0}}
 
-  defp malformed(client, reason), do: fail(client, reason)
+  defp malformed(client, reason, _pdu), do: fail(client, reason)
 
   # A reply that parses as it came is never trimmed; one that does not is
   # judged on its own bytes, so the error and the logged bytes are the

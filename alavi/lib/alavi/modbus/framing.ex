@@ -91,7 +91,8 @@ defmodule Alavi.Modbus.Framing do
   A TCP frame with the right transaction id but another unit is
   `:unexpected_response`; a stale one (`:stale`) is skipped, so a device that echoes
   the wrong id times out rather than failing as unexpected. `{:rejected, why, rest}`:
-  the frame was not the reply, but was taken whole and leaves the stream in step.
+  a gateway's lone 0B under another unit, and only that: not the reply, but
+  taken whole, so it leaves the stream in step.
   """
   @spec take_reply(t(), binary(), expected()) ::
           {:ok, binary(), binary()}

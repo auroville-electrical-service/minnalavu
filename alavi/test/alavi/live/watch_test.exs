@@ -5,7 +5,7 @@ defmodule Alavi.Live.WatchTest do
 
   alias Alavi.Live
   alias Alavi.Live.{Maps, Sample, Watch}
-  alias Alavi.{Poller, Pollers, Reading}
+  alias Alavi.{MissedRead, Poller, Pollers, Reading}
   alias Simulator.Meter
 
   @moduletag :capture_log
@@ -177,6 +177,49 @@ defmodule Alavi.Live.WatchTest do
       assert {:sample, %Sample{serial: "SIM-9"}} = next!(ref)
     end
 
+    for {whose, byte} <- [{"a byte of its own", 7}, {"the unit asked", 1}] do
+      test "a two-byte 0B under #{whose} is sent again at once, live and in opening, and is no miss" do
+        %{sim: sim, poller: poller} = watched!()
+        Simulator.faults(sim, two_byte_misses: %{{1, 43} => {1, unquote(byte)}})
+        assert {:ok, ref} = Poller.watch(poller, 1, self())
+        assert {:sample, _} = next!(ref)
+
+        Simulator.faults(sim, two_byte_misses: %{first_block() => {1, unquote(byte)}})
+        for _ <- 1..5, do: assert({:sample, _} = next!(ref))
+      end
+
+      test "a two-byte 0B under #{whose} that persists is a 0B miss, and three in a row open the meter again" do
+        %{sim: sim, poller: poller} = watched!()
+        assert {:ok, ref} = Poller.watch(poller, 1, self())
+        sample!(ref)
+        # Shown only once the meter is opened again.
+        Simulator.identify(sim, 1, :serial, "SIM-9")
+
+        # Each miss is two requests.
+        Simulator.faults(sim, two_byte_misses: %{first_block() => {4, unquote(byte)}})
+        assert {:missed, {:exception, 0x0B}, _at} = missed!(ref)
+        assert {:missed, {:exception, 0x0B}, _at} = next!(ref)
+        assert {:sample, %Sample{serial: "SIM-1"}} = next!(ref)
+
+        Simulator.faults(sim, two_byte_misses: %{first_block() => {6, unquote(byte)}})
+        assert {:missed, {:exception, 0x0B}, _at} = missed!(ref)
+        for _ <- 1..2, do: assert({:missed, {:exception, 0x0B}, _at} = next!(ref))
+        assert {:sample, %Sample{serial: "SIM-9"}} = next!(ref)
+      end
+    end
+
+    for {byte, reason} <- [{7, :unexpected_response}, {1, :malformed_response}] do
+      test "a poll between a watch's reads still records a two-byte 0B under #{byte} as #{reason}, retried" do
+        %{sim: sim, poller: poller} = watched!(endpoint: %{"interval_ms" => 1_000})
+        assert {:ok, ref} = Poller.watch(poller, 1, self())
+        sample!(ref)
+        Simulator.faults(sim, two_byte_replies: %{1 => unquote(byte)})
+        assert {:missed, {:exception, 0x0B}, _at} = missed!(ref)
+
+        assert %MissedRead{unit_id: 1, reason: unquote(reason), attempts: 3} = first_missed!()
+      end
+    end
+
     test "a request is made once: a busy meter is missed without waiting out the retries" do
       %{sim: sim, poller: poller} = watched!(endpoint: %{"busy_backoff_ms" => 5_000})
       assert {:ok, ref} = Poller.watch(poller, 1, self())
@@ -295,6 +338,14 @@ defmodule Alavi.Live.WatchTest do
     {:ok, live} = Maps.fetch("elite_440")
     [%{address: address} | _] = Live.blocks(live, nil)
     {1, address}
+  end
+
+  # Past the rounds read before the fault was set.
+  defp first_missed! do
+    case recorded!() do
+      [%MissedRead{} = missed | _] -> missed
+      [%Reading{} | _] -> first_missed!()
+    end
   end
 
   defp missed!(ref) do

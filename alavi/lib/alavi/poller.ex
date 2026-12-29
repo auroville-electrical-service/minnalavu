@@ -717,8 +717,18 @@ defmodule Alavi.Poller do
   defp gateway_retries(%{job: %Job{kind: :watch}}), do: 1
   defp gateway_retries(_state), do: 0
 
-  defp for_job(%{client: %Client{} = client} = state),
-    do: %{state | client: Client.gateway_retries(client, gateway_retries(state))}
+  # A watch alone takes a gateway's two-byte reply as the 0B it means. A poll
+  # stores it as it came, and as 0B would no longer retry it.
+  defp two_byte_misses(state), do: match?(%{job: %Job{kind: :watch}}, state)
+
+  defp for_job(%{client: %Client{} = client} = state) do
+    client =
+      client
+      |> Client.gateway_retries(gateway_retries(state))
+      |> Client.two_byte_misses(two_byte_misses(state))
+
+    %{state | client: client}
+  end
 
   defp for_job(state), do: state
 
