@@ -8,10 +8,10 @@ defmodule Mix.Tasks.Alavi.ClockWrite do
         --ntp pool.ntp.org --out ../data/clock-trial/440-adjust
 
   - `--kind adjust` writes the clock register, at most 120 s from the
-    meter's time; `--kind set` writes `MtrTimeSet`, any distance;
-    `--kind small_set`, for a 500, writes `MtrTimeSet` at most 120 s from
-    the meter's time, waiting up to about 5 minutes for its clock to be
-    clear of a quarter hour.
+    meter's time; `--kind small_set`, for a 500, writes `MtrTimeSet` under
+    the same bound. Both wait up to about 5 minutes for the meter's clock to
+    be clear of a quarter hour. `--kind set` writes `MtrTimeSet`, any
+    distance, at once.
   - `--to ntp` aims at NTP time in the meter's zone (`--zone`, its offset
     from UTC); `--to meter` at the meter's own time. A 500 takes a written
     time as UTC, so `--zone` must be the offset the meter itself is set to.

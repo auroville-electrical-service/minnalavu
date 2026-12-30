@@ -15,11 +15,11 @@ defmodule Alavi.Modbus.ClockWrite do
   Three kinds:
 
   - `adjust/4` writes the clock register the collector reads (`MtrRT`),
-    by at most 120 s from the meter's time read just before. The 440 takes
-    it; two 500s refused every one sent as UTC.
-  - `small_set/4`, 500 only, writes `MtrTimeSet` under the same bound, and
-    only while the meter's time is clear of a quarter hour. The meter itself
-    limits neither.
+    by at most 120 s from the meter's time read just before, and only while
+    that time is clear of a quarter hour. The 440 takes it; two 500s refused
+    every one sent as UTC.
+  - `small_set/4`, 500 only, writes `MtrTimeSet` under the same two bounds,
+    which the meter itself does not hold a set to.
   - `set/3` writes `MtrTimeSet`, a forced set of any size.
 
   Only the addresses in `allowlist/0`. Each entry's address, word order and
@@ -128,30 +128,23 @@ defmodule Alavi.Modbus.ClockWrite do
   # contract: test/alavi/modbus/clock_write_test.exs "adjust/4"
   @doc """
   A write of `to` to the clock a meter of `model` read as `meter_time`, both
-  in the meter's own frame, local time `zone_offset_s` ahead of UTC.
-  Fractions of a second in `to` are dropped.
+  in the meter's own frame, local time `zone_offset_s` ahead of UTC. Built
+  only while `meter_time` is further than the step and a margin from the
+  quarter hours either side of it. Fractions of a second in `to` are dropped.
   """
   @spec adjust(model(), NaiveDateTime.t(), NaiveDateTime.t(), integer()) ::
-          {:ok, t()} | {:error, error()}
-  def adjust(model, meter_time, to, zone_offset_s) do
-    with {:ok, entry} <- entry(model, :adjust),
-         :ok <- within_step(meter_time, to),
-         do: build(entry, to, zone_offset_s)
-  end
+          {:ok, t()} | {:error, error() | near_boundary()}
+  def adjust(model, meter_time, to, zone_offset_s),
+    do: bounded(model, :adjust, meter_time, to, zone_offset_s)
 
   # contract: test/alavi/modbus/clock_write_test.exs "small_set/4"
   @doc """
-  As `adjust/4`, but a forced set, built only while `meter_time` is further
-  than the step and a margin from the quarter hours either side of it.
+  As `adjust/4`, under the same bounds, but a forced set.
   """
   @spec small_set(model(), NaiveDateTime.t(), NaiveDateTime.t(), integer()) ::
           {:ok, t()} | {:error, error() | near_boundary()}
-  def small_set(model, meter_time, to, zone_offset_s) do
-    with {:ok, entry} <- entry(model, :small_set),
-         :ok <- within_step(meter_time, to),
-         :ok <- clear_of_quarter(meter_time, to),
-         do: build(entry, to, zone_offset_s)
-  end
+  def small_set(model, meter_time, to, zone_offset_s),
+    do: bounded(model, :small_set, meter_time, to, zone_offset_s)
 
   # contract: test/alavi/modbus/clock_write_test.exs "set/3"
   @doc """
@@ -161,6 +154,13 @@ defmodule Alavi.Modbus.ClockWrite do
   @spec set(model(), NaiveDateTime.t(), integer()) :: {:ok, t()} | {:error, error()}
   def set(model, to, zone_offset_s) do
     with {:ok, entry} <- entry(model, :set), do: build(entry, to, zone_offset_s)
+  end
+
+  defp bounded(model, kind, meter_time, to, zone_offset_s) do
+    with {:ok, entry} <- entry(model, kind),
+         :ok <- within_step(meter_time, to),
+         :ok <- clear_of_quarter(meter_time, to),
+         do: build(entry, to, zone_offset_s)
   end
 
   defp entry(model, kind) do

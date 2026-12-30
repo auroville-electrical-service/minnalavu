@@ -59,7 +59,7 @@ defmodule Alavi.ClockTrialTest do
   defp time(iso), do: NaiveDateTime.from_iso8601!(iso)
 
   test "an adjust on a 440 moves its clock by the step asked, between two whole copies", ctx do
-    {_sim, port} = start!("elite_440", 1)
+    {_sim, port} = start_440!(400)
     t = trial(ctx, port, FakeNtp.start!(now_ntp()), "elite_440", 1, plus_s: 60)
 
     assert :ok = ClockTrial.run(t)
@@ -91,11 +91,10 @@ defmodule Alavi.ClockTrialTest do
   end
 
   test "an adjust on a 500 set to IST, sent as UTC, is refused and ends the trial", ctx do
-    {_sim, port} = start!("elite_500", 3, &(&1 |> Meter.clock(19_800, 0) |> Meter.zone(19_800)))
+    {_sim, port} = start_500!(400)
 
     t =
       trial(ctx, port, FakeNtp.start!(now_ntp()), "elite_500", 3,
-        base: :ntp,
         plus_s: 60,
         zone_offset_s: 19_800
       )
@@ -106,11 +105,19 @@ defmodule Alavi.ClockTrialTest do
     refute Map.has_key?(r, "copy_after")
   end
 
-  # A 500 on IST whose clock is `into_s` seconds past a quarter hour now.
+  # Each meter's clock is `into_s` seconds past a quarter hour now; the 500 is
+  # on IST.
+  defp start_440!(into_s), do: start!("elite_440", 1, &Meter.clock(&1, ahead(into_s), 0))
+
   defp start_500!(into_s) do
-    ahead = Integer.mod(into_s - System.os_time(:second), 900)
-    start!("elite_500", 3, &(&1 |> Meter.clock(19_800 + ahead, 0) |> Meter.zone(19_800)))
+    start!(
+      "elite_500",
+      3,
+      &(&1 |> Meter.clock(19_800 + ahead(into_s), 0) |> Meter.zone(19_800))
+    )
   end
+
+  defp ahead(into_s), do: Integer.mod(into_s - System.os_time(:second), 900)
 
   defp small_set(ctx, port, plus_s) do
     trial(ctx, port, FakeNtp.start!(now_ntp()), "elite_500", 3,
@@ -134,6 +141,17 @@ defmodule Alavi.ClockTrialTest do
     {_sim, port} = start_500!(2)
 
     assert :ok = ClockTrial.run(small_set(ctx, port, 0))
+    r = record(ctx)
+    assert r["waited_ms"] > 0
+    assert r["written"]["reply"] == "ok"
+    before = time(r["before"])
+    assert rem(before.minute, 15) == 0 and before.second >= 10
+  end
+
+  test "an adjust asked for just after a quarter hour waits until clear of it", ctx do
+    {_sim, port} = start_440!(2)
+
+    assert :ok = ClockTrial.run(trial(ctx, port, FakeNtp.start!(now_ntp()), "elite_440", 1, []))
     r = record(ctx)
     assert r["waited_ms"] > 0
     assert r["written"]["reply"] == "ok"

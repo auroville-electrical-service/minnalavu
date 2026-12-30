@@ -70,9 +70,10 @@ contract or `central/`.
     through `Alavi.Selectors.Session`, which saves the values to put back first.
   - The meter clock, through `Alavi.Modbus.ClockWrite` alone, sent so far
     only by `mix alavi.clock_write` (`Alavi.ClockTrial`), by hand, to one
-    meter. The collector may adjust a clock by at most ±2 minutes, to NTP
-    time from a check taken just before, never to its own unsynced clock.
-    A forced set, a step of any size, is sent only
+    meter. The collector may move a clock by at most ±2 minutes a day,
+    clear of the quarter hours, to NTP time from a check at most 10 minutes
+    old, never to its own unsynced clock: an adjust on a 440, a small forced
+    set on a 500, which refuses adjusts. A larger step is sent only
     on an operator's command for one meter, after that meter is copied in
     full. Each write is stored raw with the clock read before and after it.
 

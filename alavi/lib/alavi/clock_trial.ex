@@ -7,8 +7,8 @@ defmodule Alavi.ClockTrial do
   full again.
 
   Nothing is written unless the first copy finished with no store failing and
-  the NTP check answered. A small set asked for too near a quarter hour of the
-  meter's clock waits, disconnected, until it is clear of it. The
+  the NTP check answered. An adjust or small set asked for too near a quarter
+  hour of the meter's clock waits, disconnected, until it is clear of it. The
   copies, both clock reads and the check go to a buffer in `out_dir`
   (`Alavi.Buffer`), to be drained into a store like a collector's; the write
   itself, which the batch has no field for yet, and each step's outcome go to
