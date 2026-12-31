@@ -13,7 +13,8 @@ defmodule Alavi.ClockCheck do
   @enforce_keys [:trigger, :server, :t1, :t4, :outcome]
   defstruct @enforce_keys
 
-  @type trigger :: :start | :daily | :step
+  @typedoc "`:adjust` is a check made for a meter clock write."
+  @type trigger :: :start | :daily | :step | :adjust
 
   @type answer :: %{
           address: :inet.ip_address(),

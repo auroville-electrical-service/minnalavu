@@ -3,7 +3,8 @@ defmodule Alavi.WireTest do
 
   alias Alavi.Buffer.Batch
   alias Alavi.{Clock, ClockCheck, ClockCheckFixture, FirmwareRead, LatencyDay, LatencyDayFixture}
-  alias Alavi.{FillResult, MeterClockRead, MissedRead, ProbeRead, Reading, StoredEntry, Wire}
+  alias Alavi.{FillResult, MeterClockRead, MeterClockWrite, MissedRead, ProbeRead, Reading}
+  alias Alavi.{StoredEntry, Wire}
 
   doctest Alavi.Clock
   doctest Alavi.Wire
@@ -541,6 +542,69 @@ defmodule Alavi.WireTest do
 
       assert %{"detail" => detail} = reason_of({:socket, {:tls_alert, long}})
       assert String.length(detail) == 200
+    end
+  end
+
+  describe "MeterClockWrite.to_wire/1" do
+    defp clock_write(outcome) do
+      %MeterClockWrite{
+        endpoint: @endpoint,
+        unit_id: 9,
+        meter_serial: "SIM-9",
+        kind: :adjust,
+        written: ~N[2026-11-14 07:29:00],
+        sent_at: ~U[2026-11-14 02:00:00.25Z],
+        outcome: outcome,
+        read_before_at: ~U[2026-11-14 02:00:00Z],
+        read_after_at: ~U[2026-11-14 02:00:01Z]
+      }
+    end
+
+    test "a confirmed write has no reason, and one not read after a null; valid in the schema, and none, none sent" do
+      confirmed = clock_write(:ok)
+      wire = wire([reading(), confirmed, %{confirmed | kind: :small_set, read_after_at: nil}])
+      assert valid?(wire)
+
+      sent = %{
+        "endpoint" => %{"host" => "10.0.0.21", "port" => 502},
+        "unit_id" => 9,
+        "meter_serial" => "SIM-9",
+        "kind" => "adjust",
+        "written" => "2026-11-14T07:29:00",
+        "sent_at" => "2026-11-14T02:00:00.25Z",
+        "reason" => nil,
+        "exception_code" => nil,
+        "detail" => nil,
+        "read_before_at" => "2026-11-14T02:00:00Z",
+        "read_after_at" => "2026-11-14T02:00:01Z"
+      }
+
+      assert wire["clock_writes"] == [
+               sent,
+               %{sent | "kind" => "small_set", "read_after_at" => nil}
+             ]
+
+      refute Map.has_key?(wire([reading()]), "clock_writes")
+    end
+
+    test "every way a write can fail is named, valid in the schema" do
+      named = [
+        {{:exception, 3}, {"exception", 3, nil}},
+        {:echo_mismatch, {"unexpected_response", nil, "echo_mismatch"}},
+        {:closed, {"closed", nil, nil}},
+        {:timeout, {"timeout", nil, nil}},
+        {:unexpected_response, {"unexpected_response", nil, nil}},
+        {:malformed_response, {"malformed_response", nil, nil}},
+        {:bad_crc, {"bad_crc", nil, nil}},
+        {:malformed_frame, {"malformed_frame", nil, nil}},
+        {{:socket, :econnreset}, {"socket", nil, "econnreset"}}
+      ]
+
+      wire = wire([reading() | Enum.map(named, fn {why, _} -> clock_write({:error, why}) end)])
+      assert valid?(wire)
+
+      assert Enum.map(wire["clock_writes"], &{&1["reason"], &1["exception_code"], &1["detail"]}) ==
+               Enum.map(named, &elem(&1, 1))
     end
   end
 

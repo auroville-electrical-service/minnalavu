@@ -19,6 +19,7 @@ defmodule Alavi.Buffer.Codec do
     FirmwareRead,
     LatencyDay,
     MeterClockRead,
+    MeterClockWrite,
     MissedRead,
     ProbeRead,
     Reading,
@@ -140,6 +141,12 @@ defmodule Alavi.Buffer.Codec do
   defp encode_event(%MeterClockRead{} = r) do
     {:meter_clock_read, r.endpoint.host, r.endpoint.port, r.unit_id, r.meter_serial, r.profile,
      r.profile_version, naive(r.meter_time), iso(r.collector_at)}
+  end
+
+  defp encode_event(%MeterClockWrite{} = w) do
+    {:meter_clock_write, w.endpoint.host, w.endpoint.port, w.unit_id, w.meter_serial, w.kind,
+     naive(w.written), iso(w.sent_at), w.outcome, iso(w.read_before_at),
+     w.read_after_at && iso(w.read_after_at)}
   end
 
   defp encode_event(%ProbeRead{} = p) do
@@ -280,6 +287,24 @@ defmodule Alavi.Buffer.Codec do
       profile_version: version,
       meter_time: NaiveDateTime.from_iso8601!(meter_time),
       collector_at: datetime(collector_at)
+    }
+  end
+
+  defp decode_event(
+         {:meter_clock_write, host, port, unit_id, serial, kind, written, sent_at, outcome,
+          read_before_at, read_after_at}
+       )
+       when kind in [:adjust, :small_set] do
+    %MeterClockWrite{
+      endpoint: %{host: host, port: port},
+      unit_id: unit_id,
+      meter_serial: serial,
+      kind: kind,
+      written: NaiveDateTime.from_iso8601!(written),
+      sent_at: datetime(sent_at),
+      outcome: outcome,
+      read_before_at: datetime(read_before_at),
+      read_after_at: read_after_at && datetime(read_after_at)
     }
   end
 

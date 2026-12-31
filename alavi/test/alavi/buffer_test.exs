@@ -7,11 +7,13 @@ defmodule Alavi.BufferTest do
   alias Alavi.{
     Buffer,
     Clock,
+    ClockCheck,
     ClockCheckFixture,
     FillResult,
     FirmwareRead,
     LatencyDayFixture,
     MeterClockRead,
+    MeterClockWrite,
     MissedRead,
     ProbeRead,
     Reading,
@@ -575,6 +577,43 @@ defmodule Alavi.BufferTest do
       assert {:ok, %Batch{events: [^entry, ^history, ^demand, ^clock, ^gone, ^held]}} =
                Buffer.take(buffer)
 
+      assert Buffer.backlog(buffer).oldest == ~U[2026-11-14 02:00:00.25Z]
+    end
+
+    test "clock writes and the check before them are kept, across a restart, the oldest when sent",
+         %{tmp_dir: dir} do
+      write = %MeterClockWrite{
+        endpoint: %{host: "127.0.0.1", port: 5020},
+        unit_id: 1,
+        meter_serial: "SIM-1",
+        kind: :adjust,
+        written: ~N[2026-11-14 07:29:00],
+        sent_at: ~U[2026-11-14 02:00:00.25Z],
+        outcome: :ok,
+        read_before_at: ~U[2026-11-14 02:00:00Z],
+        read_after_at: ~U[2026-11-14 02:00:01Z]
+      }
+
+      check = %ClockCheck{
+        trigger: :adjust,
+        server: "pool.ntp.org",
+        t1: ~U[2026-11-14 02:00:01Z],
+        t4: ~U[2026-11-14 02:00:02Z],
+        outcome: :timeout
+      }
+
+      events = [
+        write,
+        %{write | kind: :small_set, outcome: {:error, {:exception, 3}}, read_after_at: nil},
+        %{write | outcome: {:error, {:socket, :econnreset}}},
+        check
+      ]
+
+      buffer = start!(dir)
+      :ok = Buffer.record(buffer, events)
+      buffer = restart!(dir)
+
+      assert {:ok, %Batch{events: ^events}} = Buffer.take(buffer)
       assert Buffer.backlog(buffer).oldest == ~U[2026-11-14 02:00:00.25Z]
     end
 

@@ -17,6 +17,7 @@ defmodule Alavi.Buffer.Segment do
     FillResult,
     LatencyDay,
     MeterClockRead,
+    MeterClockWrite,
     ProbeRead,
     Sink,
     StoredEntry
@@ -138,6 +139,7 @@ defmodule Alavi.Buffer.Segment do
   defp at(%LatencyDay{} = day), do: LatencyDay.since(day)
   defp at(%StoredEntry{copied_at: at}), do: at
   defp at(%MeterClockRead{collector_at: at}), do: at
+  defp at(%MeterClockWrite{sent_at: at}), do: at
   defp at(%FillResult{finished_at: at}), do: at
   defp at(%ProbeRead{probed_at: at}), do: at
   defp at(event), do: event.timestamp

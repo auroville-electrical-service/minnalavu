@@ -61,6 +61,8 @@
     { "name": "a unit probed twice", "path": ["endpoints", 0, "probe"], "value": [4, 4], "by": ["schema", "parser"] },
     { "name": "a probed unit as a string", "path": ["endpoints", 0, "probe"], "value": ["4"], "by": ["schema", "parser"] },
     { "name": "a probe list as a number", "path": ["endpoints", 0, "probe"], "value": 4, "by": ["schema", "parser"] },
+    { "name": "adjust_clocks false, not left out", "path": ["endpoints", 0, "adjust_clocks"], "value": false, "by": ["schema", "parser"] },
+    { "name": "adjust_clocks where another system polls", "path": ["endpoints", 1, "adjust_clocks"], "value": true, "by": ["schema", "parser"] },
     { "name": "a unit both probed and a meter", "path": ["endpoints", 0, "probe"], "value": [1], "by": ["parser"] }
   ],
   "valid": [
@@ -155,6 +157,11 @@
       "name": "a repeated unit id on another endpoint",
       "changes": [{ "path": ["endpoints", 1, "meters", 0, "unit_id"], "value": 1 }],
       "by": ["schema", "parser"]
+    },
+    {
+      "name": "meter clocks adjusted",
+      "changes": [{ "path": ["endpoints", 0, "adjust_clocks"], "value": true }],
+      "by": ["schema", "parser", "registry"]
     },
     {
       "name": "a probed unit",

@@ -434,7 +434,7 @@ LANGUAGE sql AS $$
     reconnect_backoff_min_ms => (e #>> '{reconnect_backoff_ms,min}')::integer,
     reconnect_backoff_max_ms => (e #>> '{reconnect_backoff_ms,max}')::integer,
     interval_ms => (e ->> 'interval_ms')::integer, retry_ms => (e ->> 'retry_ms')::integer,
-    copy => (e ->> 'copy')::boolean, trailing_crc => trailing_crc)
+    copy => (e ->> 'copy')::boolean, trailing_crc => trailing_crc, adjust_clocks => false)
 $$;
 
 SELECT pg_temp.is(
@@ -548,6 +548,53 @@ SELECT pg_temp.is(
   )),
   '23514',
   'an RTU over TCP endpoint cannot be marked trailing_crc'
+);
+
+-- adjust_clocks
+
+CREATE FUNCTION pg_temp.adjusted(id text, adjust boolean, other boolean) RETURNS bigint
+LANGUAGE sql AS $$
+  SELECT admin.change_endpoint(
+    endpoint_id => id, valid_from => now(), collector_id => h.collector_id, host => h.host,
+    port => h.port, framing => h.framing, polled_by_other_system => other,
+    timeout_ms => h.timeout_ms, max_timeouts => h.max_timeouts, retries => h.retries,
+    busy_backoff_ms => h.busy_backoff_ms,
+    reconnect_backoff_min_ms => h.reconnect_backoff_min_ms,
+    reconnect_backoff_max_ms => h.reconnect_backoff_max_ms, interval_ms => h.interval_ms,
+    retry_ms => h.retry_ms, copy => h.copy, trailing_crc => false, adjust_clocks => adjust)
+  FROM registry.endpoint_history h WHERE h.endpoint_id = id AND h.period @> now()
+$$;
+
+-- Each endpoint served, with its adjust_clocks.
+CREATE FUNCTION pg_temp.served_adjust() RETURNS text
+LANGUAGE sql AS $$
+  SELECT string_agg(format('%s %s', e ->> 'host', coalesce(e -> 'adjust_clocks', 'null')), ', ')
+  FROM jsonb_array_elements(pg_temp.config_as('collector_sqltest_srv_a') -> 'endpoints') e
+$$;
+
+SELECT pg_temp.is(
+  pg_temp.served_adjust(), '192.0.2.10 null, gateway-b.example.invalid null',
+  'an endpoint registered without adjust_clocks is served without it'
+);
+
+SELECT pg_temp.adjusted('sqltest_srv_1', TRUE, FALSE);
+
+SELECT pg_temp.is(
+  pg_temp.served_adjust(), '192.0.2.10 true, gateway-b.example.invalid null',
+  'one switched on is served with it'
+);
+
+SELECT pg_temp.adjusted('sqltest_srv_1', FALSE, FALSE);
+
+SELECT pg_temp.is(
+  pg_temp.served_adjust(), '192.0.2.10 null, gateway-b.example.invalid null',
+  'and switched off again, without it'
+);
+
+SELECT pg_temp.is(
+  pg_temp.sqlstate_as('postgres', $q$SELECT pg_temp.adjusted('sqltest_srv_2', true, true)$q$),
+  '23514',
+  'an endpoint another system polls cannot be switched on'
 );
 
 ROLLBACK;

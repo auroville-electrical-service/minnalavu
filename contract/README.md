@@ -70,7 +70,9 @@ What the collector and the server share. Nothing else is shared between them.
   window whose start and end differ, an interval that divides a day) are in
   its description, and in the cases below. Its `copy_window` is in the
   collector's local wall-clock time, and may cross midnight; each endpoint's
-  `copy` says whether its meters' stored entries are copied in it. A meter's
+  `copy` says whether its meters' stored entries are copied in it, and
+  `adjust_clocks` (true or left out, never where another system polls) that
+  its meters' clocks are stepped to NTP time. A meter's
   rounds fall at multiples of its `interval_ms` from local midnight, and
   after a round that gave it no reading it is read again after `retry_ms`,
   unless its next round comes first; one silent through two such rounds in a
@@ -154,8 +156,8 @@ endpoint and unit, and always the first after it starts. A batch with nothing
 changed has none. Readings do not carry firmware.
 
 A batch may also carry `clock_checks`: the collector's clock measured against
-an NTP server (SNTP), at start, once a day and after its clock steps, each
-sent once and kept whether or not the server answered. While no server
+an NTP server (SNTP), at start, once a day, after its clock steps and before
+a meter's clock is written (`adjust`), each sent once and kept whether or not the server answered. While no server
 answers, the check is made again every 30 minutes, under the `trigger` of the
 check it repeats. A check names its `trigger`, the `server` as configured and
 its `outcome`; the collector's send and receive times `t1` and `t4`
@@ -210,6 +212,18 @@ slot. A batch may also carry `meter_clock_reads`: the meter's clock
 (`meter_time`, decoded under the profile version's `meter_clock`) and the
 collector's (`collector_at`), read at the start and end of each copy visit
 and once a day per meter. Offsets are the store's to compute. A batch may
+also carry `clock_writes`: each write to a meter's clock, of at most 120 s and
+sent once. An item names the meter (`endpoint`, `unit_id`, `meter_serial`), the
+`kind` (`adjust`, to the register the clock is read from, or `small_set`, to the
+forced set's), the time as `written`, in the frame that register takes (an Elite
+440's local time, an Elite 500's UTC), and `sent_at`, the collector's clock.
+`reason`, `exception_code` and `detail` are as a missed read's when the meter did
+not confirm it, and null when it did; an unconfirmed write may have landed.
+`read_before_at` and `read_after_at` are the `collector_at` of the meter-clock
+reads either side of it, the second null when the clock could not be read; both
+reads are in the same batch, or the store refuses it. The step a write made is
+the reads' to give. Ingest keys an item on (collector, `endpoint`, `unit_id`,
+`sent_at`). A batch may
 also carry `fill_results`: one item per meter and store a fill request
 named, once the collector has copied what the meter holds of the request's
 range (its entries go in `stored_entries`, with the request's `request_id`):

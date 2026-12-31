@@ -18,6 +18,7 @@ defmodule Alavi.Sink do
     FirmwareRead,
     LatencyDay,
     MeterClockRead,
+    MeterClockWrite,
     MissedRead,
     ProbeRead,
     Reading,
@@ -32,6 +33,7 @@ defmodule Alavi.Sink do
           | LatencyDay.t()
           | StoredEntry.t()
           | MeterClockRead.t()
+          | MeterClockWrite.t()
           | FillResult.t()
           | ProbeRead.t()
   @type t :: {module(), term()}

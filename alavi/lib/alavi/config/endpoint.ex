@@ -2,7 +2,8 @@ defmodule Alavi.Config.Endpoint do
   @moduledoc """
   One IP endpoint in front of an RS-485 chain, and how to poll it; the fields
   are described in `contract/config/config.v1.schema.json`. `max_timeouts` is
-  nil for RTU over TCP, and `trailing_crc` false. `probe` is the units with no profile, and
+  nil for RTU over TCP, and `trailing_crc` false. `adjust_clocks` is never true with
+  `polled_by_other_system`. `probe` is the units with no profile, and
   `probe_profiles` every loaded profile with an identity section, by name,
   whose identity reads a probe makes; none when nothing is probed.
   """
@@ -24,6 +25,7 @@ defmodule Alavi.Config.Endpoint do
     :reconnect_backoff_ms,
     :copy,
     :trailing_crc,
+    :adjust_clocks,
     :meters,
     :probe,
     :probe_profiles
@@ -42,6 +44,7 @@ defmodule Alavi.Config.Endpoint do
           reconnect_backoff_ms: %{min: pos_integer(), max: pos_integer()},
           copy: boolean(),
           trailing_crc: boolean(),
+          adjust_clocks: boolean(),
           meters: [Meter.t()],
           probe: [1..247],
           probe_profiles: [Profile.t()]
@@ -75,6 +78,7 @@ defmodule Alavi.Config.Endpoint do
          {:ok, max_timeouts} <- max_timeouts(entry, framing),
          {:ok, trailing_crc} <- trailing_crc(entry, framing),
          {:ok, other} <- Fields.boolean(entry, "polled_by_other_system"),
+         {:ok, adjust_clocks} <- adjust_clocks(entry, other),
          {:ok, timeout} <- Fields.integer(entry, "timeout_ms", @timeout),
          {:ok, retries} <- Fields.integer(entry, "retries", @retries),
          {:ok, busy} <- Fields.integer(entry, "busy_backoff_ms", @busy),
@@ -98,6 +102,7 @@ defmodule Alavi.Config.Endpoint do
          reconnect_backoff_ms: backoff,
          copy: copy,
          trailing_crc: trailing_crc,
+         adjust_clocks: adjust_clocks,
          meters: meters,
          probe: probe,
          probe_profiles: probe_profiles(probe, profiles)
@@ -156,6 +161,14 @@ defmodule Alavi.Config.Endpoint do
 
   defp trailing_crc(_entry, :rtu_over_tcp),
     do: {:error, "trailing_crc applies only to framing tcp; an RTU frame carries its own CRC"}
+
+  defp adjust_clocks(entry, _other) when not is_map_key(entry, "adjust_clocks"), do: {:ok, false}
+  defp adjust_clocks(%{"adjust_clocks" => true}, false), do: {:ok, true}
+
+  defp adjust_clocks(%{"adjust_clocks" => true}, true),
+    do: {:error, "adjust_clocks is not allowed on an endpoint another system polls"}
+
+  defp adjust_clocks(_entry, _other), do: {:error, "adjust_clocks must be true, or left out"}
 
   defp backoff(entry) do
     with {:ok, %{} = b} <- Map.fetch(entry, "reconnect_backoff_ms"),

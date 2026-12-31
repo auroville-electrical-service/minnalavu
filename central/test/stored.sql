@@ -621,7 +621,7 @@ FROM unnest(ARRAY[
   'TRUNCATE store.stored_entry_conflicts',
   $q$UPDATE store.meter_clock_reads SET meter_time = '2000-01-01'$q$,
   'DELETE FROM store.meter_clock_reads',
-  'TRUNCATE store.meter_clock_reads',
+  'TRUNCATE store.meter_clock_reads CASCADE',
   $q$UPDATE store.meter_clock_read_conflicts SET meter_time = '2000-01-01'$q$,
   'DELETE FROM store.meter_clock_read_conflicts',
   'TRUNCATE store.meter_clock_read_conflicts'

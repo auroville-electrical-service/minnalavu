@@ -57,6 +57,12 @@ defmodule Alavi.ConfigTest do
       assert {tcp.trailing_crc, rtu.trailing_crc} == {true, false}
     end
 
+    test "adjust_clocks is false when left out, and true only as true" do
+      json = put_in(valid(), ["endpoints", Access.at(0), "adjust_clocks"], true)
+      assert {:ok, %Config{endpoints: [first, second]}} = Config.parse(json, profiles())
+      assert {first.adjust_clocks, second.adjust_clocks} == {true, false}
+    end
+
     # {name, path into the valid document, new value or :delete, expected error fragment}.
     @broken [
       {"schema version 2", ["schema_version"], 2, "schema_version 2"},
@@ -74,6 +80,8 @@ defmodule Alavi.ConfigTest do
        "endpoints[0]: trailing_crc must be true, or left out"},
       {"rtu with trailing_crc", ["endpoints", 1, "trailing_crc"], true,
        "endpoints[1]: trailing_crc applies only to framing tcp"},
+      {"adjust_clocks false (left out instead)", ["endpoints", 0, "adjust_clocks"], false,
+       "endpoints[0]: adjust_clocks must be true, or left out"},
       {"no copy window", ["copy_window"], :delete,
        "copy_window must be an object with start and end"},
       {"a copy window time without its leading zero", ["copy_window", "start"], "2:00",

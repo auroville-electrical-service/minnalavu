@@ -76,6 +76,12 @@ The directory is not named `minnalavu/`, since that is the repo itself.
   zone); a read that differs from the stored one under its key goes to
   `meter_clock_read_conflicts`, beside the stored one, which stands. Offsets
   against true time are for views, through the clock checks.
+  `clock_writes`: each write to a meter's clock, keyed on `(collector_id,
+  endpoint_host, endpoint_port, unit_id, sent_at)`, with the serial, `kind`,
+  the time as `written` (an Elite 440's local time, an Elite 500's UTC), why
+  the meter did not confirm it (`reason` NULL when it did), and
+  `read_before_at` and `read_after_at`, foreign keys to the meter-clock reads
+  either side of it. No view reads it yet.
   `batches` (one row per batch, as first received), `uploads` (every arrival of a batch, with the collector's
   backlog), `reading_conflicts` (a reading whose key was already taken by one
   with other content) and `collectors`. Nothing in `store` can be updated,
@@ -249,6 +255,9 @@ holds from, which may be in the past:
   a gateway that appends the reply's RTU CRC inside a Modbus TCP frame
   (framing `tcp` only), so the collector takes such a reply without it;
   optional in register, off when left out, and required in change.
+  `adjust_clocks` has the collector step its meters' clocks to NTP time, at
+  most 120 s a day each; optional and required in the same way, and refused
+  on an endpoint another system polls.
 - `admin.set_copy_window(collector_id, valid_from, start_time, end_time)`:
   the window of the collector's local wall clock that copies run in, in
   whole minutes, from `valid_from`; an end before the start crosses
@@ -713,7 +722,7 @@ steps are the `minnalavu-ops` skill (`skills/minnalavu-ops/store-move.md`).
 answers with that collector's polling config as of now, in
 `contract/config/config.v1.schema.json`'s schema version 1: its copy window
 in force, as `HH:MM`; its endpoints in service, ordered by host (by its
-bytes) and port, `polled_by_other_system` and `copy` as registered, each with its targets in service by unit id, each target's
+bytes) and port, `polled_by_other_system` and `copy` as registered (`adjust_clocks` only when on), each with its targets in service by unit id, each target's
 profile, its interval only when it has its own, and the serial of the meter
 placed there when there is one. It is served as the registry holds it, valid
 or not: a collector with no copy window in force gets none, one with no
@@ -734,8 +743,8 @@ per upload in `store.uploads` and shown in `health.collectors`.
   counts readings `received`, `inserted`, `duplicate` and `conflicting`,
   missed reads `received`, `inserted` and `duplicate`, and firmware reads
   `received`, `inserted`, `duplicate` and `conflicting` (a conflicting one is
-  counted, not kept), and clock checks, latency entries, stored entries and
-  meter-clock reads the same (a conflicting stored entry is kept in
+  counted, not kept), and clock checks, latency entries, stored entries,
+  meter-clock reads and clock writes the same (a conflicting stored entry is kept in
   `store.stored_entry_conflicts`, a conflicting meter-clock read in
   `store.meter_clock_read_conflicts`), and `config_digest` (above). Stored
   entries and meter-clock reads are counted per upload in `store.uploads` too, as
@@ -750,7 +759,8 @@ per upload in `store.uploads` and shown in `health.collectors`.
   and its answer lists the jobs as any other.
 - 422 (`PT422`): the batch does not match the schema, a reading or missed
   read names a register its profile version does not, a stored entry a
-  quantity its profile version does not hold in its store, or a latency entry does
+  quantity its profile version does not hold in its store, a clock write a
+  meter-clock read the batch does not hold, or a latency entry does
   not fit its bucket version or itself (a count per bucket, retries at most the
   answers, `max_ms` in the last bucket counted, a poller started before its
   date ended); the message names the field.

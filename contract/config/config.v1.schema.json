@@ -112,12 +112,19 @@
         "trailing_crc": {
           "description": "The gateway may append the reply's RTU CRC, its low byte or both bytes, inside a Modbus TCP frame: a reply that does not parse is taken without its last one or two bytes when they are exactly that CRC and what is left parses. Framing tcp only; left out when the gateway does not.",
           "const": true
+        },
+        "adjust_clocks": {
+          "description": "Step its meters' clocks to NTP time, at most 120 s a day each. Never on an endpoint another system polls; left out when they are left alone.",
+          "const": true
         }
       },
       "if": { "properties": { "framing": { "const": "tcp" } } },
       "then": { "required": ["max_timeouts"] },
       "else": { "not": { "anyOf": [{ "required": ["max_timeouts"] }, { "required": ["trailing_crc"] }] } },
-      "anyOf": [{ "properties": { "meters": { "minItems": 1 } } }, { "required": ["probe"] }]
+      "anyOf": [{ "properties": { "meters": { "minItems": 1 } } }, { "required": ["probe"] }],
+      "dependentSchemas": {
+        "adjust_clocks": { "properties": { "polled_by_other_system": { "const": false } } }
+      }
     },
     "meter": {
       "description": "One unit on an endpoint's chain: its identity is read every round, then every register of its profile.",

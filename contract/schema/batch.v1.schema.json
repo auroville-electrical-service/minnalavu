@@ -116,6 +116,11 @@
       "type": "array",
       "items": { "$ref": "#/$defs/fill_result" }
     },
+    "clock_writes": {
+      "description": "Each write to a meter's clock, sent once and never again, whether or not the meter confirmed it. Keyed by (endpoint, unit_id, sent_at): a resent item is a duplicate. The meter-clock reads either side of it are in this batch's meter_clock_reads; the store refuses a write whose reads are not. Optional: a batch with no write in it has none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/clock_write" }
+    },
     "probe_reads": {
       "description": "The reads of each probe of a unit the polling config lists under its endpoint's probe: per loaded profile, its identity reads at its own addresses. A probe runs when the endpoint's poller starts, then daily. Keyed by (endpoint, unit_id, probed_at, profile, check): a resent item is a duplicate. Optional: a batch with no probe in it has none.",
       "type": "array",
@@ -352,8 +357,8 @@
       "required": ["trigger", "server", "outcome", "t1", "t4"],
       "properties": {
         "trigger": {
-          "description": "start: the collector started; daily: a day since the last check; step: the collector's clock stepped.",
-          "enum": ["start", "daily", "step"]
+          "description": "start: the collector started; daily: a day since the last check; step: the collector's clock stepped; adjust: a meter's clock is about to be written.",
+          "enum": ["start", "daily", "step", "adjust"]
         },
         "server": {
           "description": "The NTP server as configured: a name or an address.",
@@ -592,6 +597,85 @@
         },
         "meter_time": { "$ref": "#/$defs/meter_time" },
         "collector_at": { "$ref": "#/$defs/collector_time" }
+      }
+    },
+    "clock_write": {
+      "description": "One write to a meter's clock of at most 120 s from the time it read, and what the meter answered. A confirmed write has no reason; one that is not may have landed all the same, which read_after_at's read shows.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "unit_id",
+        "meter_serial",
+        "kind",
+        "written",
+        "sent_at",
+        "reason",
+        "exception_code",
+        "detail",
+        "read_before_at",
+        "read_after_at"
+      ],
+      "properties": {
+        "endpoint": { "$ref": "#/$defs/endpoint" },
+        "unit_id": { "$ref": "#/$defs/unit_id" },
+        "meter_serial": {
+          "description": "The serial the meter reported in the visit it was written in.",
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "description": "adjust: to the register the clock is read from, which the meter itself bounds; small_set: to the register of a forced set, which it does not.",
+          "enum": ["adjust", "small_set"]
+        },
+        "written": {
+          "description": "The time as written, in the frame the model's register takes: an Elite 440's local time, an Elite 500's UTC, so not always the frame its clock reads in.",
+          "$ref": "#/$defs/meter_time"
+        },
+        "sent_at": {
+          "description": "When the write was sent, by the collector's clock.",
+          "$ref": "#/$defs/collector_time"
+        },
+        "reason": {
+          "description": "Why the write was not confirmed, as a missed read's reason, or null when the meter confirmed it.",
+          "enum": [
+            null,
+            "timeout",
+            "closed",
+            "exception",
+            "unexpected_response",
+            "malformed_response",
+            "bad_crc",
+            "malformed_frame",
+            "socket"
+          ]
+        },
+        "exception_code": {
+          "description": "The Modbus exception code when reason is exception, else null.",
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 255
+        },
+        "detail": {
+          "description": "More about the reason, for people (a socket error), or null.",
+          "type": ["string", "null"],
+          "maxLength": 200
+        },
+        "read_before_at": {
+          "description": "collector_at of the meter-clock read the write was built from.",
+          "$ref": "#/$defs/collector_time"
+        },
+        "read_after_at": {
+          "description": "collector_at of the meter-clock read made just after the write, or null when the clock could not be read.",
+          "oneOf": [{ "$ref": "#/$defs/collector_time" }, { "type": "null" }]
+        }
+      },
+      "if": { "properties": { "reason": { "const": "exception" } } },
+      "then": { "properties": { "exception_code": { "type": "integer" } } },
+      "else": {
+        "properties": { "exception_code": { "type": "null" } },
+        "if": { "properties": { "reason": { "const": null } } },
+        "then": { "properties": { "detail": { "type": "null" } } }
       }
     },
     "fill_result": {
