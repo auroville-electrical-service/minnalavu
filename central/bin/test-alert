@@ -59,7 +59,7 @@ LANGUAGE sql AS $$
     RETURNING batch_id)
   INSERT INTO store.readings
   SELECT serial, 'active_energy_import', '2000-01-01Z', 1.0, 'elite_440', '192.0.2.1', 502, 1,
-         'alert_test', b.batch_id, 'ELITE440-445', 2
+         'alert_test', b.batch_id, 'ELITE440-445', 3
   FROM b;
   SELECT admin.register_target(endpoint_id => 'alert_test_ep', unit_id => unit,
     valid_from => since, profile => 'elite_440', interval_ms => NULL, retry_ms => NULL);
@@ -83,7 +83,7 @@ BEGIN
   VALUES (id, 'alert_test', now(), now(), 0, 0, 0, NULL, 1000, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
           0);
   INSERT INTO store.readings VALUES (serial, 'active_energy_import', now(), 1.0, 'elite_440',
-    '10.0.0.1', 502, unit, 'alert_test', id, 'ELITE440-445', 2);
+    '10.0.0.1', 502, unit, 'alert_test', id, 'ELITE440-445', 3);
 END
 $$;
 SELECT alert_test_reading('ALERT-0001', 1);
@@ -165,7 +165,7 @@ SELECT admin.change_endpoint(endpoint_id => 'alert_test_ep', valid_from => (SELE
   busy_backoff_ms => 500, reconnect_backoff_min_ms => 1000, reconnect_backoff_max_ms => 60000,
   interval_ms => 900000, retry_ms => 1800000, copy => true, trailing_crc => false);
 INSERT INTO store.meter_clock_reads
-SELECT 'alert_test', '10.0.0.1', 502, 1, now() - ago, 'ALERT-0001', 'elite_440', 2,
+SELECT 'alert_test', '10.0.0.1', 502, 1, now() - ago, 'ALERT-0001', 'elite_440', 3,
        '2026-06-15 12:00'::timestamp - ago, (SELECT batch_id FROM store.batches LIMIT 1)
 FROM unnest(ARRAY[interval '2 days', interval '1 hour']) ago;
 SQL
@@ -179,10 +179,10 @@ sql <<'SQL'
 INSERT INTO store.stored_entries
   (meter_serial, store, register_key, meter_time, value, profile, profile_version, product_code,
    slot, copied_at, endpoint_host, endpoint_port, unit_id, collector_id, batch_id)
-SELECT 'ALERT-0001', 'snapshot', min(register_key), '2026-06-14 00:00', 1.0, 'elite_440', 2,
+SELECT 'ALERT-0001', 'snapshot', min(register_key), '2026-06-14 00:00', 1.0, 'elite_440', 3,
        'ELITE440-445', 0, now(), '10.0.0.1', 502, 1, 'alert_test',
        (SELECT batch_id FROM store.batches LIMIT 1)
-FROM store.profile_stored WHERE (profile, version, store) = ('elite_440', 2, 'snapshot');
+FROM store.profile_stored WHERE (profile, version, store) = ('elite_440', 3, 'snapshot');
 SQL
 alert --apply >/dev/null
 is 'the snapshot copied sends one mail' "$(mails)" 5
