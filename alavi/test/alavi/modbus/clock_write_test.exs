@@ -62,6 +62,8 @@ defmodule Alavi.Modbus.ClockWriteTest do
       assert {:ok, w500} = ClockWrite.adjust("elite_500", @clear, @clear, @ist)
       assert ClockWrite.bytes(w500) == <<16, 173::16, 2::16, 4, 0x32A7::16, 0xBF2A::16>>
       assert ClockWrite.time(w500) == @clear
+      assert ClockWrite.written(w440) == @clear
+      assert ClockWrite.written(w500) == ~N[2026-12-06 06:37:30]
     end
 
     test "carries the time to the second, dropping any fraction" do

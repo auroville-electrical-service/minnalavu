@@ -21,6 +21,9 @@ defmodule Alavi.Poller.Job do
   (`Alavi.Live.Watch`), a step per second until it is over; `not_before`
   holds back each next one.
 
+  A clock pass (`clock/2`) is one step per meter (`Alavi.ClockPass`), each
+  meter held back until its own time, the first due first.
+
   A restore (`restore/2`) is one step, putting back the selectors a session
   saved (`Alavi.Selectors.Session.restore/3`); while it waits to be retried,
   `not_before` holds it back, and `held` says whether for a connection or
@@ -51,11 +54,12 @@ defmodule Alavi.Poller.Job do
     :answered,
     :unreached,
     :probe_left,
-    :watch
+    :watch,
+    :clock_left
   ]
   defstruct @enforce_keys
 
-  @type kind :: :poll_round | :read_on_demand | :restore | :copy | :probe | :watch
+  @type kind :: :poll_round | :read_on_demand | :restore | :copy | :probe | :watch | :clock
   @type held :: :connection | :backoff
   @typedoc "Who asked for a read on demand, and the reference they are told it by."
   @type requester :: {pid(), reference()}
@@ -78,6 +82,7 @@ defmodule Alavi.Poller.Job do
           | {:copy, Run.t()}
           | {:probe, 1..247}
           | {:watch, Watch.t()}
+          | {:clock, Meter.t()}
 
   @type t :: %__MODULE__{
           kind: kind(),
@@ -95,7 +100,8 @@ defmodule Alavi.Poller.Job do
           answered: MapSet.t(1..247),
           unreached: %{(1..247) => term()},
           probe_left: [1..247],
-          watch: Watch.t() | nil
+          watch: Watch.t() | nil,
+          clock_left: [{Meter.t(), not_before :: integer()}]
         }
 
   @doc "A round over `meters`, started at `started` (monotonic milliseconds)."
@@ -117,7 +123,8 @@ defmodule Alavi.Poller.Job do
       answered: MapSet.new(),
       unreached: %{},
       probe_left: [],
-      watch: nil
+      watch: nil,
+      clock_left: []
     }
   end
 
@@ -155,6 +162,35 @@ defmodule Alavi.Poller.Job do
   @spec watch(Watch.t(), integer()) :: t()
   def watch(%Watch{} = watch, not_before),
     do: %{poll_round([], not_before) | kind: :watch, watch: watch, not_before: not_before}
+
+  # contract: test/alavi/poller/job_test.exs "clock/2"
+  @doc "A clock pass over `meters`, started at `started` (monotonic milliseconds)."
+  @spec clock([Meter.t(), ...], integer()) :: t()
+  def clock([_ | _] = meters, started),
+    do: clock_left(%{poll_round([], started) | kind: :clock}, Enum.map(meters, &{&1, started}))
+
+  @doc "The clock pass's step at its first meter left done."
+  @spec clocked(t()) :: t()
+  def clocked(%__MODULE__{kind: :clock, clock_left: [_ | rest]} = job), do: clock_left(job, rest)
+
+  @doc "The clock pass's first meter left tried again, not before `at`."
+  @spec clock_later(t(), integer()) :: t()
+  def clock_later(%__MODULE__{kind: :clock, clock_left: [{meter, _} | rest]} = job, at),
+    do: clock_left(job, [{meter, at} | rest])
+
+  @doc "None of the clock pass's meters left tried before `at`."
+  @spec clocks_later(t(), integer()) :: t()
+  def clocks_later(%__MODULE__{kind: :clock, clock_left: left} = job, at),
+    do: clock_left(job, Enum.map(left, fn {meter, held} -> {meter, max(held, at)} end))
+
+  # A pass held back is not down when it goes on: the endpoint is tried afresh.
+  defp clock_left(job, []), do: %{job | clock_left: [], not_before: nil}
+
+  defp clock_left(job, left) do
+    [{_meter, at} | _] = left = Enum.sort_by(left, &elem(&1, 1))
+    down = if job.not_before == at, do: job.down
+    %{job | clock_left: left, not_before: at, down: down}
+  end
 
   # contract: test/alavi/poller/job_test.exs "restore/2"
   @doc "A restore of an endpoint's owed selectors, not run before `not_before` (monotonic milliseconds)."
@@ -200,6 +236,7 @@ defmodule Alavi.Poller.Job do
   def next(%__MODULE__{kind: :probe, probe_left: [unit | _]}), do: {:probe, unit}
   def next(%__MODULE__{kind: :watch, watch: %Watch{phase: {:ended, _why}}}), do: :done
   def next(%__MODULE__{kind: :watch, watch: watch}), do: {:watch, watch}
+  def next(%__MODULE__{kind: :clock, clock_left: [{meter, _at} | _]}), do: {:clock, meter}
   def next(%__MODULE__{meters_left: [meter | _]}), do: {:meter, meter}
   def next(%__MODULE__{names_left: [identified | _]}), do: {:names, identified}
   def next(%__MODULE__{}), do: :done

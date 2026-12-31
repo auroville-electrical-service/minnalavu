@@ -2,8 +2,8 @@
 
 On-site meter collector. Polls Secure Elite meters over read-only Modbus
 (TCP or RTU over TCP; the writes are an allowlisted selector register,
-`Alavi.Modbus.Selector`, and the meter clock, `Alavi.Modbus.ClockWrite`, so
-far sent only by hand: *Clock trial*, below), keeps every reading in a disk buffer, and sends the
+`Alavi.Modbus.Selector`, and the meter clock, `Alavi.Modbus.ClockWrite`:
+*Clock pass* and *Clock trial*, below), keeps every reading in a disk buffer, and sends the
 buffered batches over HTTPS to the central server, deleting each only once the
 server has stored it. A plain OTP app: runs on Windows, Linux, macOS, and later
 on Nerves hardware.
@@ -233,10 +233,32 @@ offsets are the store's to compute. An empty `clock.ntp_servers` turns the
 checks off. The status page shows the last check and the offset it implies, for
 display only.
 
+## Clock pass
+
+On an endpoint whose `adjust_clocks` is on, the collector steps its Elite 440s'
+clocks to NTP time (`Alavi.ClockPass`): when its poller starts, then once a
+day, after everything else the endpoint has to do. A clock more than 30 s off
+is moved to NTP time, by at most 120 s a day, and only while the meter's own
+time is clear of the quarter hours; one more than 2 hours off is left alone.
+NTP time is the collector's clock corrected by a check at most 10 minutes old,
+made then (trigger `adjust`) if there is none; with no answer, or no
+`clock.ntp_servers`, nothing is written. Elite 500s are not written to yet.
+
+Each write goes to the server in the batch's `clock_writes`, with the clock
+read before and after it. On disk, in `<buffer dir>/selectors/clocks/`:
+`<serial>.clock`, the day a meter's clock was last written, saved before the
+write is sent, so that a restart sends no second one; and
+`<host>_<port>.write`, the write itself until it is recorded.
+
+A meter that refuses a write, or whose clock then reads neither the time sent
+nor (unless it confirmed the write) the time it had, gets no more. The log
+says `no more writes to its clock`, and says so again each day. To clear it,
+delete the `.clock` file the line names.
+
 ## Clock trial
 
 `mix alavi.clock_write` (`Alavi.ClockTrial`) writes one meter's clock once,
-by hand, to see what a write does to it; the collector itself sends none.
+by hand, to see what a write does to it.
 It copies the meter in full, checks the time against NTP, reads the meter
 clock, writes it (an adjust or, on a 500, a small set, of at most 120 s and
 clear of the quarter hours; or a forced set of any size), reads it

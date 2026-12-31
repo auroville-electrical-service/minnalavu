@@ -592,6 +592,7 @@ defmodule Alavi.WireTest do
         {{:exception, 3}, {"exception", 3, nil}},
         {:echo_mismatch, {"unexpected_response", nil, "echo_mismatch"}},
         {:closed, {"closed", nil, nil}},
+        {:outcome_not_kept, {"closed", nil, "outcome_not_kept"}},
         {:timeout, {"timeout", nil, nil}},
         {:unexpected_response, {"unexpected_response", nil, nil}},
         {:malformed_response, {"malformed_response", nil, nil}},

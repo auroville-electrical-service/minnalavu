@@ -12,7 +12,7 @@ defmodule Alavi.Pollers do
   (2026-11-22). An endpoint with units to probe probes them again every
   `probe_every_ms`, a day unless given. A watch reads its meter once a
   second, and ends after 5 s without being kept, or 10 min, unless `watch`
-  gives other limits.
+  gives other limits. `ntp_offset` is each poller's, `:none` unless given.
   """
 
   use Supervisor
@@ -40,6 +40,7 @@ defmodule Alavi.Pollers do
           | {:connect_spacing_ms, non_neg_integer()}
           | {:probe_every_ms, pos_integer()}
           | {:watch, Watch.limits()}
+          | {:ntp_offset, (-> {:ok, integer()} | {:error, :unanswered}) | :none}
           | {:name, atom()}
 
   # contract: test/alavi/poller_test.exs "Pollers.start_link/1"
@@ -58,6 +59,7 @@ defmodule Alavi.Pollers do
       {:recheck_ms, Keyword.get(opts, :recheck_ms, @recheck_ms)},
       {:probe_every_ms, Keyword.get(opts, :probe_every_ms, @probe_every_ms)},
       {:watch, Keyword.get(opts, :watch, @watch)},
+      {:ntp_offset, Keyword.get(opts, :ntp_offset, :none)},
       {:connect_spacing_ms, Keyword.get(opts, :connect_spacing_ms, @connect_spacing_ms)} | shared
     ]
 

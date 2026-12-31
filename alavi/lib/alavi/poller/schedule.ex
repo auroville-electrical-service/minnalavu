@@ -34,8 +34,10 @@ defmodule Alavi.Poller.Schedule do
   # puts poll rounds ahead of reads on demand, so that a stream of reads
   # cannot stop the rounds that billing is read from. An owed restore comes
   # before everything, once it is ready; until then the rest goes on. A watch
-  # comes after rounds and reads on demand, then a probe, and a copy after
-  # everything else, each a step at a time.
+  # comes after rounds and reads on demand, then a probe, then a copy, and a
+  # clock pass after everything else, each a step at a time. A copy is always
+  # ready, so no step of a clock pass comes between a copy's, which may have a
+  # selector session open.
 
   alias Alavi.Config.Meter
   alias Alavi.Poller.Job
@@ -73,8 +75,8 @@ defmodule Alavi.Poller.Schedule do
   # Job kinds, highest priority first, while no meter is overdue by its
   # interval, and once one is. A round not yet started ranks as its kind,
   # below any queued job of the same rank.
-  @ranks [:restore, :read_on_demand, :poll_round, :watch, :probe, :copy]
-  @overdue_ranks [:restore, :poll_round, :read_on_demand, :watch, :probe, :copy]
+  @ranks [:restore, :read_on_demand, :poll_round, :watch, :probe, :copy, :clock]
+  @overdue_ranks [:restore, :poll_round, :read_on_demand, :watch, :probe, :copy, :clock]
 
   @reads_max 8
 
@@ -135,20 +137,24 @@ defmodule Alavi.Poller.Schedule do
   end
 
   # contract: test/alavi/poller/schedule_test.exs "restore/3"
-  @doc "`queue` with one restore, held back until `at`, in place of any it held."
+  @doc "`queue` with one restore, held back until `at`, in place of any it held, and no clock pass."
   @spec restore([Job.t()], integer(), Job.held()) :: [Job.t()]
   def restore(queue, at, held),
-    do: [Job.restore(at, held) | Enum.reject(queue, &(&1.kind == :restore))]
+    do: [Job.restore(at, held) | Enum.reject(queue, &(&1.kind in [:restore, :clock]))]
 
   # contract: test/alavi/poller/schedule_test.exs "retired/1"
   @doc """
-  `queue` without the poll rounds not yet begun, and without probes: a
-  retiring poller's next round boundary. A probe's reads are informational,
-  and the next poller probes again when it starts.
+  `queue` without the poll rounds not yet begun, and without probes and clock
+  passes: a retiring poller's next round boundary. A probe's reads are
+  informational, and the next poller starts both again.
   """
   @spec retired([Job.t()]) :: [Job.t()]
   def retired(queue),
-    do: Enum.reject(queue, &((&1.kind == :poll_round and &1.events == []) or &1.kind == :probe))
+    do:
+      Enum.reject(
+        queue,
+        &((&1.kind == :poll_round and &1.events == []) or &1.kind in [:probe, :clock])
+      )
 
   # contract: test/alavi/poller/schedule_test.exs "reconnected/2"
   @doc "`queue` once the endpoint is connected again: a restore held for want of a connection is ready."

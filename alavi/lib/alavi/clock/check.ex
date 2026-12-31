@@ -18,6 +18,11 @@ defmodule Alavi.Clock.Check do
   by at most one per `step_gap_ms`: a step within that of the last
   step-triggered check waits out the rest of it.
 
+  `offset/1` gives a meter clock write the server's offset, from a check at
+  most 10 minutes old with no step since, made then, under the trigger
+  `adjust`, if there is none. One that no server answered is not made again
+  for as long, however many ask, and does not start or change a retry.
+
   Reading never waits on it: it only records, and a sink that refuses (a full
   buffer) is logged and the check dropped.
   """
@@ -35,6 +40,8 @@ defmodule Alavi.Clock.Check do
   @day_ms 24 * 60 * 60 * 1_000
   @retry_ms 30 * 60 * 1_000
   @step_gap_ms 10 * 60 * 1_000
+  @offset_age_ms 10 * 60 * 1_000
+  @offset_wait_ms 60_000
 
   @typedoc """
   `clock` is the OS clock, at microseconds; `monotonic` is monotonic time in
@@ -90,6 +97,18 @@ defmodule Alavi.Clock.Check do
         }) :: [ClockCheck.t(), ...]
   def ask([_ | _] = servers, trigger, opts), do: ask(servers, trigger, opts, [])
 
+  # contract: test/alavi/clock/check_test.exs "offset/1"
+  @doc """
+  Milliseconds to add to the OS clock now for the server's time; also
+  `:unanswered` when the process is not running or does not reply within a minute.
+  """
+  @spec offset(GenServer.server()) :: {:ok, integer()} | {:error, :unanswered}
+  def offset(server) do
+    GenServer.call(server, :offset, @offset_wait_ms)
+  catch
+    :exit, _reason -> {:error, :unanswered}
+  end
+
   @impl true
   def init(opts) do
     state =
@@ -99,7 +118,16 @@ defmodule Alavi.Clock.Check do
         &{&1, Keyword.fetch!(opts, &1)}
       )
 
-    unset = %{watched: nil, scheduled: nil, stepped: nil, pending: false, failed: nil}
+    unset = %{
+      watched: nil,
+      scheduled: nil,
+      stepped: nil,
+      pending: false,
+      failed: nil,
+      answered: nil,
+      adjust_failed: nil
+    }
+
     {:ok, Map.merge(state, unset), {:continue, :start}}
   end
 
@@ -115,9 +143,40 @@ defmodule Alavi.Clock.Check do
   def handle_info(:watch, state) do
     Process.send_after(self(), :watch, state.watch_ms)
     now = sample(state)
-    state = %{state | watched: now, pending: state.pending or stepped?(state, now)}
+    state = watched(state, now)
 
     {:noreply, state |> after_step(now.monotonic) |> daily(now.monotonic) |> retry(now.monotonic)}
+  end
+
+  @impl true
+  def handle_call(:offset, _from, state) do
+    now = sample(state)
+    state = watched(state, now)
+
+    cond do
+      recent?(state.answered, now.monotonic) ->
+        {:reply, {:ok, state.answered.offset_ms}, state}
+
+      recent?(state.adjust_failed, now.monotonic) ->
+        {:reply, {:error, :unanswered}, state}
+
+      true ->
+        state = check(state, :adjust, now.monotonic)
+        {:reply, offset_of(state.answered), state}
+    end
+  end
+
+  defp recent?(nil, _now), do: false
+  defp recent?(%{at: at}, now), do: now - at <= @offset_age_ms
+
+  defp offset_of(nil), do: {:error, :unanswered}
+  defp offset_of(%{offset_ms: ms}), do: {:ok, ms}
+
+  # An offset measured before a step says nothing of the clock after it.
+  defp watched(state, now) do
+    if stepped?(state, now),
+      do: %{state | watched: now, pending: true, answered: nil},
+      else: %{state | watched: now}
   end
 
   defp sample(state) do
@@ -161,11 +220,19 @@ defmodule Alavi.Clock.Check do
     keep(state, checks)
     last = List.last(checks)
     Status.clock_check(state.status, last)
-    %{state | failed: failed(last, now)}
+    kept(state, last, now)
   end
 
-  defp failed(%ClockCheck{outcome: {:answered, _}}, _now), do: nil
-  defp failed(%ClockCheck{trigger: trigger}, now), do: %{trigger: trigger, at: now}
+  defp kept(state, %ClockCheck{outcome: {:answered, _}} = check, now) do
+    answered = %{offset_ms: ClockCheck.offset_ms(check), at: now}
+    %{state | failed: nil, adjust_failed: nil, answered: answered}
+  end
+
+  defp kept(state, %ClockCheck{trigger: :adjust}, now),
+    do: %{state | answered: nil, adjust_failed: %{at: now}}
+
+  defp kept(state, %ClockCheck{trigger: trigger}, now),
+    do: %{state | failed: %{trigger: trigger, at: now}}
 
   defp ask([], _trigger, _state, done), do: Enum.reverse(done)
 

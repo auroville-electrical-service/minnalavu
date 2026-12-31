@@ -64,6 +64,15 @@ defmodule Alavi.Poller do
   recorded to the sink as `Alavi.ProbeRead`s; a failure that ends a meter's
   reads ends that profile's, not the unit's.
 
+  On an endpoint whose `adjust_clocks` is set, a clock pass
+  (`Alavi.ClockPass`) runs when the poller starts and then once a local day,
+  ranked below every other job, a meter per step, and not while a restore is
+  owed: one owed drops the pass under way, which starts again once nothing
+  is. A meter whose clock is near a quarter hour is tried again once clear of
+  it, and with no NTP answer the whole pass waits half an hour. A write a poller
+  before this one sent and did not record is recorded at start, whether or not
+  `adjust_clocks` is still set.
+
   A watch (`watch/3`) shows an operator one meter's live values, about once a
   second, ranked below rounds and reads on demand. Its samples go to the
   process that asked and nowhere else: nothing to the sink, and its requests
@@ -103,6 +112,7 @@ defmodule Alavi.Poller do
   require Logger
 
   alias Alavi.{
+    ClockPass,
     Decode,
     FirmwareRead,
     LatencyDay,
@@ -131,7 +141,9 @@ defmodule Alavi.Poller do
   bounds each wait, so that a wall clock set while waiting moves the next
   round to its slot within that time. `first_connect_ms`: how long after
   start the first connect waits, so that pollers started together connect
-  apart; jobs due meanwhile wait for it.
+  apart; jobs due meanwhile wait for it. `ntp_offset` is
+  `Alavi.Clock.Check.offset/1`, or `:none` with no NTP servers, and then no
+  clock is written.
   """
   @type option ::
           {:endpoint, Endpoint.t()}
@@ -147,6 +159,10 @@ defmodule Alavi.Poller do
           | {:connect_spacing_ms, non_neg_integer()}
           | {:probe_every_ms, pos_integer()}
           | {:watch, Watch.limits()}
+          | {:ntp_offset, (-> {:ok, integer()} | {:error, :unanswered}) | :none}
+
+  # As long as `Alavi.Clock.Check` waits before it tries a failed check again.
+  @no_time_ms 30 * 60 * 1_000
 
   @type watch_refusal ::
           {:unknown_units, [term()]}
@@ -158,6 +174,7 @@ defmodule Alavi.Poller do
   # contract: test/alavi/poller_test.exs "start_link/1"
   # contract: test/alavi/poller/slots_test.exs "start_link/1"
   # contract: test/alavi/restore_test.exs "start_link/1"
+  # contract: test/alavi/clock_pass_test.exs "Poller.start_link/1"
   @spec start_link([option()]) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -256,7 +273,13 @@ defmodule Alavi.Poller do
     raw_log = RawLog.new("#{endpoint.host}:#{endpoint.port}", Keyword.fetch!(opts, :raw_log))
     feeds = {sink, Keyword.fetch!(opts, :status), Keyword.fetch!(opts, :uplink)}
     local = {raw_log, Keyword.fetch!(opts, :selectors_dir), Keyword.fetch!(opts, :copy_window)}
-    extras = {Keyword.fetch!(opts, :probe_every_ms), Keyword.fetch!(opts, :watch)}
+
+    extras = %{
+      probe_every_ms: Keyword.fetch!(opts, :probe_every_ms),
+      watch_limits: Keyword.fetch!(opts, :watch),
+      ntp_offset: Keyword.fetch!(opts, :ntp_offset)
+    }
+
     timing = {clock, Keyword.fetch!(opts, :recheck_ms), Keyword.get(opts, :first_connect_ms, 0)}
     start(endpoint, feeds, timing, local, extras)
   end
@@ -353,7 +376,7 @@ defmodule Alavi.Poller do
 
   defp start(%Endpoint{polled_by_other_system: true}, _feeds, _clock, _logs, _extras), do: :ignore
 
-  defp start(endpoint, {sink, status, uplink}, timing, local, {probe_every_ms, watch_limits}) do
+  defp start(endpoint, {sink, status, uplink}, timing, local, extras) do
     {clock, recheck_ms, first_connect_ms} = timing
     {raw_log, selectors_dir, copy_window} = local
     now = now()
@@ -373,6 +396,9 @@ defmodule Alavi.Poller do
       job: nil,
       selectors_dir: selectors_dir,
       copies_dir: Path.join(selectors_dir, "copied"),
+      clocks_dir: Path.join(selectors_dir, "clocks"),
+      clocks_on: nil,
+      ntp_offset: extras.ntp_offset,
       copy_done_at: nil,
       copy_retry: nil,
       copy_backoff: nil,
@@ -385,8 +411,8 @@ defmodule Alavi.Poller do
       latency:
         Map.new(Enum.map(endpoint.meters, & &1.unit_id) ++ endpoint.probe, &{&1, Latency.new()}),
       probe_at: nil,
-      probe_every_ms: probe_every_ms,
-      watch_limits: watch_limits,
+      probe_every_ms: extras.probe_every_ms,
+      watch_limits: extras.watch_limits,
       today: nil,
       started: clock.(),
       serials: %{},
@@ -402,6 +428,7 @@ defmodule Alavi.Poller do
     }
 
     scheduled(state)
+    settled(state)
     {:ok, owed_at_start(state, now), {:continue, :poll}}
   end
 
@@ -414,6 +441,14 @@ defmodule Alavi.Poller do
       endpoint.meters,
       local_now(state)
     )
+  end
+
+  defp settled(state) do
+    with {:error, why} <- ClockPass.settle(state) do
+      Logger.warning(
+        "alavi poller #{label(state)}: a clock write not recorded, kept: #{inspect(why)}"
+      )
+    end
   end
 
   defp owed_at_start(state, now) do
@@ -433,7 +468,9 @@ defmodule Alavi.Poller do
 
   defp owe_restore(state, at) do
     restore = state.restore || %{attempts: 0, backoff: state.endpoint.reconnect_backoff_ms.min}
-    %{state | queue: Schedule.restore(state.queue, at, :backoff), restore: restore}
+    clocks_on = unless Enum.any?(state.queue, &(&1.kind == :clock)), do: state.clocks_on
+    queue = Schedule.restore(state.queue, at, :backoff)
+    %{state | queue: queue, restore: restore, clocks_on: clocks_on}
   end
 
   # Waiting on the timer, wake now and leave the timer stale; with no timer a
@@ -473,7 +510,7 @@ defmodule Alavi.Poller do
     do: "not polled while the collector stops, any owed restore left for its next start"
 
   defp act(state) do
-    state = state |> watch_over() |> copy_due() |> probe_due()
+    state = state |> watch_over() |> copy_due() |> probe_due() |> clocks_due()
 
     case decide(state) do
       {:step, job, rest} -> run(job, %{state | queue: rest})
@@ -615,6 +652,29 @@ defmodule Alavi.Poller do
     %{state | queue: state.queue ++ [probe], probe_at: now() + state.probe_every_ms}
   end
 
+  # A clock pass is queued at the poller's first step and at the first of each
+  # local date, unless one is queued, a restore is owed or the poller retiring.
+  # `Alavi.ClockPass` holds each meter to one write a day, whatever is queued.
+  defp clocks_due(
+         %{endpoint: %Endpoint{adjust_clocks: true}, retiring: nil, restore: nil} = state
+       )
+       when state.ntp_offset != :none do
+    today = NaiveDateTime.to_date(local_now(state))
+
+    if state.clocks_on == today or Enum.any?(state.queue, &(&1.kind == :clock)),
+      do: state,
+      else: queue_clocks(%{state | clocks_on: today})
+  end
+
+  defp clocks_due(state), do: state
+
+  defp queue_clocks(state) do
+    case Enum.filter(state.endpoint.meters, &ClockPass.writes?/1) do
+      [] -> state
+      meters -> %{state | queue: state.queue ++ [Job.clock(meters, now())]}
+    end
+  end
+
   # Milliseconds until the next probe is due, for a poller that would sleep past it.
   defp probe_wait(%{endpoint: %Endpoint{probe: [_ | _]}, retiring: nil, probe_at: at})
        when at != nil,
@@ -715,6 +775,19 @@ defmodule Alavi.Poller do
     %{state | job: Job.copied(state.job, run)}
   end
 
+  defp step({:clock, meter}, state) do
+    {result, state} = ClockPass.step(meter, state, clock_io(state))
+
+    job =
+      case result do
+        :done -> Job.clocked(state.job)
+        {:wait, ms} -> Job.clock_later(state.job, now() + ms)
+        :no_time -> Job.clocks_later(state.job, now() + @no_time_ms)
+      end
+
+    %{state | job: job}
+  end
+
   defp step({:watch, watch}, state) do
     began = now()
     {watch, event, state} = Watch.step(watch, state, watch_io(state))
@@ -727,9 +800,18 @@ defmodule Alavi.Poller do
   defp watch_due(%{client: %Client{socket: socket}}, at) when socket != nil, do: at
   defp watch_due(%{reconnect_at: reconnect_at}, at), do: max(at, reconnect_at)
 
-  defp watch_io(state), do: %{identify: &identify/2, read: &watch_read/2, clock: state.clock}
+  defp watch_io(state), do: %{identify: &identify/2, read: &plain_read/2, clock: state.clock}
 
-  defp watch_read(state, read) do
+  defp clock_io(state) do
+    %{
+      identify: &identify/2,
+      read: &plain_read/2,
+      client: &with_client/2,
+      offset: state.ntp_offset
+    }
+  end
+
+  defp plain_read(state, read) do
     case read_words(state, read, 1) do
       {{:ok, words, _n}, state} -> {{:ok, words}, state}
       {{:skip_register, error, _n}, state} -> {{:refused, error}, state}
@@ -821,7 +903,7 @@ defmodule Alavi.Poller do
     %{state | job: nil}
   end
 
-  defp done(%{job: %Job{kind: :probe}} = state) do
+  defp done(%{job: %Job{kind: kind}} = state) when kind in [:probe, :clock] do
     latency(state)
     %{state | job: nil}
   end
@@ -1114,7 +1196,7 @@ defmodule Alavi.Poller do
     end
   end
 
-  # A copy's or a watch's identity read: missed, whether answered or not.
+  # A copy's, a watch's or a clock pass's identity read: missed, whether answered or not.
   defp identify(meter, state) do
     case reach(meter, state) do
       {{:unreached, reason, n, serial}, state} -> {{:missed, reason, n, serial}, state}

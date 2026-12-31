@@ -50,6 +50,7 @@ finding only if their pattern changes:
 | `uplink: batch … not sent … :econnrefused` | no route to the store (no tunnel, store frozen) |
 | `no session opened, nothing written: {:moved, …}`, then `… taken as found, to be put back at …` | a selector another client moved: its store is refused until the selector has held one value for 24 hours. One refused for more than a few nights is a finding. |
 | `bytes skipped before the reply (stale transaction id)` | a late reply to an abandoned request, discarded |
+| `no more writes to its clock: …`, then daily `its clock is not written, for …` | a clock write a meter refused, or that left its clock at a time nobody sent: a finding. Once understood, delete the file the line names to have it written again |
 | `a selector restore is owed`, `selector restore failed (attempt N) … :unreachable`, then `selectors restored and read back; nothing owed` | a put-back owed while the endpoint was down, settled when it returned. While it is down only the first try is logged, and the endpoint's own lines end in `; a selector restore is owed`. A restore that never settles is a finding. |
 
 The endpoints that go down and come back, in time order (`connected to` is

@@ -282,6 +282,66 @@ defmodule Alavi.Clock.CheckTest do
     end
   end
 
+  describe "offset/1" do
+    test "from a check at most 10 minutes old; an older one is made again, as adjust" do
+      port = FakeNtp.start!(answer(at: DateTime.to_unix(@start, :nanosecond) + 1_500_000_000))
+      agent = start!(["127.0.0.1"], port, name: :check_offset)
+      assert [%{trigger: :start}] = recorded!()
+      assert Check.offset(:check_offset) == {:ok, 1_500}
+
+      advance(agent, 600_000, 600_000)
+      assert Check.offset(:check_offset) == {:ok, 1_500}
+      refute_received {:recorded, _}
+
+      advance(agent, 1, 1)
+      assert Check.offset(:check_offset) == {:ok, 1_500 - 600_001}
+      assert [%{trigger: :adjust, outcome: {:answered, _}}] = recorded!()
+    end
+
+    test "a step since the check, though no watch has seen it, has it made again" do
+      port = FakeNtp.start!(answer(at: DateTime.to_unix(@start, :nanosecond) + 1_500_000_000))
+      agent = start!(["127.0.0.1"], port, name: :check_stepped, watch_ms: 60_000)
+      assert [%{trigger: :start}] = recorded!()
+      {:ok, before} = Check.offset(:check_stepped)
+
+      advance(agent, 5_000, 0)
+      assert Check.offset(:check_stepped) == {:ok, before - 5_000}
+      assert [%{trigger: :adjust}] = recorded!()
+    end
+
+    test "with no answer, not asked again for 10 minutes, and the start check's retry is kept" do
+      {server, port} = silent_server!()
+      agent = start!(["127.0.0.1"], port, name: :check_silent, retry_ms: 700_000)
+      assert [%{trigger: :start}] = recorded!()
+
+      assert Check.offset(:check_silent) == {:error, :unanswered}
+      assert [%{trigger: :adjust, outcome: :timeout}] = recorded!()
+      assert Check.offset(:check_silent) == {:error, :unanswered}
+      refute_receive {:recorded, _}, @silent_ms
+
+      answer!(server)
+      advance(agent, 600_001, 600_001)
+      assert {:ok, _} = Check.offset(:check_silent)
+      assert [%{trigger: :adjust, outcome: {:answered, _}}] = recorded!()
+    end
+
+    test "a failed adjust check leaves the retry its own trigger and time" do
+      {_server, port} = silent_server!()
+      agent = start!(["127.0.0.1"], port, name: :check_retry, retry_ms: 5_000)
+      assert [%{trigger: :start}] = recorded!()
+      advance(agent, 4_000, 4_000)
+      assert Check.offset(:check_retry) == {:error, :unanswered}
+      assert [%{trigger: :adjust}] = recorded!()
+
+      advance(agent, 1_000, 1_000)
+      assert [%{trigger: :start}] = recorded!()
+    end
+
+    test "unanswered when there is no such process" do
+      assert Check.offset(:no_such_check) == {:error, :unanswered}
+    end
+  end
+
   describe "ask/3" do
     test "asks in order until one answers, returns every query, and records nothing" do
       port = FakeNtp.start!(fn _ -> :drop end, {127, 0, 0, 12})

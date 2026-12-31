@@ -27,7 +27,7 @@ defmodule Alavi.Modbus.ClockWrite do
   them to.
   """
 
-  @enforce_keys [:kind, :address, :words, :time]
+  @enforce_keys [:kind, :address, :words, :time, :written]
   defstruct @enforce_keys
 
   @typedoc "A clock write request, built only by `adjust/4`, `small_set/4` or `set/3`."
@@ -35,7 +35,8 @@ defmodule Alavi.Modbus.ClockWrite do
             kind: kind(),
             address: 0..0xFFFF,
             words: [0..0xFFFF],
-            time: NaiveDateTime.t()
+            time: NaiveDateTime.t(),
+            written: NaiveDateTime.t()
           }
 
   @typedoc "A profile name, as in `contract/profiles/`."
@@ -193,7 +194,8 @@ defmodule Alavi.Modbus.ClockWrite do
 
   defp build(entry, to, zone_offset_s) do
     to = NaiveDateTime.truncate(to, :second)
-    seconds = NaiveDateTime.diff(written(entry.frame, to, zone_offset_s), entry.epoch, :second)
+    written = written(entry.frame, to, zone_offset_s)
+    seconds = NaiveDateTime.diff(written, entry.epoch, :second)
 
     if seconds in 0..0xFFFF_FFFF do
       high = div(seconds, 0x10000)
@@ -204,7 +206,8 @@ defmodule Alavi.Modbus.ClockWrite do
          kind: entry.kind,
          address: entry.address,
          words: if(entry.word_order == :low_first, do: [low, high], else: [high, low]),
-         time: to
+         time: to,
+         written: written
        }}
     else
       {:error, :out_of_range}
@@ -220,6 +223,11 @@ defmodule Alavi.Modbus.ClockWrite do
   @doc "The time the write carries, to the second, in the meter's frame."
   @spec time(t()) :: NaiveDateTime.t()
   def time(%__MODULE__{time: time}), do: time
+
+  # contract: test/alavi/modbus/clock_write_test.exs "adjust/4"
+  @doc "The time the write carries, to the second, in the frame its register takes."
+  @spec written(t()) :: NaiveDateTime.t()
+  def written(%__MODULE__{written: written}), do: written
 
   @spec function_code(t()) :: 16
   def function_code(%__MODULE__{}), do: 16

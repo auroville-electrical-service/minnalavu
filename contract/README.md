@@ -219,6 +219,8 @@ forced set's), the time as `written`, in the frame that register takes (an Elite
 440's local time, an Elite 500's UTC), and `sent_at`, the collector's clock.
 `reason`, `exception_code` and `detail` are as a missed read's when the meter did
 not confirm it, and null when it did; an unconfirmed write may have landed.
+One the collector recorded only later, from what it kept on disk before sending
+it, has `reason` `closed`, `detail` `outcome_not_kept` and no read after.
 `read_before_at` and `read_after_at` are the `collector_at` of the meter-clock
 reads either side of it, the second null when the clock could not be read; both
 reads are in the same batch, or the store refuses it. The step a write made is

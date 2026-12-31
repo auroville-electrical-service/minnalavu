@@ -657,7 +657,7 @@
           "maximum": 255
         },
         "detail": {
-          "description": "More about the reason, for people (a socket error), or null.",
+          "description": "More about the reason (a socket error), or null. outcome_not_kept, with reason closed: the collector stopped, or could not record the write, so what the meter answered is not known, nor whether the write was sent.",
           "type": ["string", "null"],
           "maxLength": 200
         },

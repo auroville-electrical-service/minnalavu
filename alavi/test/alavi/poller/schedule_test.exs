@@ -246,6 +246,16 @@ defmodule Alavi.Poller.ScheduleTest do
   end
 
   describe "next/4, with a copy queued" do
+    test "a clock pass ranks below a copy, so no step of it comes between a copy's" do
+      [m1 | _] = meters()
+      clock = Job.clock([m1], 0)
+      copy = Job.copy([m1], [], 0)
+      due = Schedule.start([], at(0))
+
+      assert {:step, ^copy, [^clock]} = Schedule.next([clock, copy], at(0), due, [])
+      assert {:step, ^clock, []} = Schedule.next([clock], at(0), due, [])
+    end
+
     test "a copy ranks below every other job: a round due, a round under way, a read on demand" do
       [m1, m2, _m3] = ms = meters()
       copy = Job.copy(ms, [], 0)
@@ -312,6 +322,13 @@ defmodule Alavi.Poller.ScheduleTest do
 
       assert [%Job{kind: :restore, not_before: 7, held: :connection}, ^round] =
                [round] |> Schedule.restore(40, :backoff) |> Schedule.restore(7, :connection)
+    end
+
+    test "a clock pass goes, so that no clock is written while a restore is owed" do
+      [m1 | _] = meters()
+
+      assert [%Job{kind: :restore}] =
+               Schedule.restore([Job.clock([m1], 0)], 40, :backoff)
     end
   end
 
@@ -670,7 +687,7 @@ defmodule Alavi.Poller.ScheduleTest do
   end
 
   describe "retired/1" do
-    test "a round not yet begun and a probe go; one begun, reads on demand and a restore stay" do
+    test "a round not yet begun, a probe and a clock pass go; one begun, reads on demand and a restore stay" do
       [m1, m2, _m3] = meters()
       waiting = Job.poll_round([m1, m2], 0)
       begun = Job.polled(waiting, [:read], {m1, seen(1), nil})
@@ -678,7 +695,9 @@ defmodule Alavi.Poller.ScheduleTest do
       restore = Job.restore(0, :backoff)
       probe = Job.probe([4], 0)
 
-      assert Schedule.retired([restore, probe, waiting, read]) == [restore, read]
+      clock = Job.clock([m1], 0)
+
+      assert Schedule.retired([restore, probe, clock, waiting, read]) == [restore, read]
       assert Schedule.retired([begun, read]) == [begun, read]
     end
 

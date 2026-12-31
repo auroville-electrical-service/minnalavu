@@ -41,6 +41,41 @@ defmodule Alavi.Poller.JobTest do
     end
   end
 
+  describe "clock/2" do
+    test "a step per meter; one put off goes behind those ready, and is held until its time" do
+      [m1, m2] = meters()
+      job = Job.clock([m1, m2], 10)
+
+      assert %Job{kind: :clock, meters: [], events: [], not_before: 10} = job
+      assert Job.next(job) == {:clock, m1}
+
+      job = Job.clock_later(job, 500)
+      assert Job.next(job) == {:clock, m2}
+      assert Job.ready?(job, 10)
+
+      job = Job.clocked(job)
+      assert Job.next(job) == {:clock, m1}
+      refute Job.ready?(job, 499)
+      assert Job.ready?(job, 500)
+      assert job |> Job.clocked() |> Job.next() == :done
+    end
+
+    test "put off whole, no meter comes before the time, nor one held longer before its own" do
+      [m1, m2] = meters()
+      job = [m1, m2] |> Job.clock(10) |> Job.clock_later(500) |> Job.clocks_later(300)
+
+      assert {Job.next(job), job.not_before} == {{:clock, m2}, 300}
+      job = Job.clocked(job)
+      assert {Job.next(job), job.not_before} == {{:clock, m1}, 500}
+    end
+
+    test "an endpoint found down is down for the meters ready now, and tried again after a wait" do
+      job = meters() |> Job.clock(10) |> Job.down(:timeout)
+      assert Job.clocked(job).down == :timeout
+      assert Job.clocks_later(job, 300).down == nil
+    end
+  end
+
   describe "restore/2" do
     test "touches no meter, records nothing, and is ready only from its time" do
       job = Job.restore(50, :backoff)

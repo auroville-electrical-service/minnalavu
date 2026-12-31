@@ -68,9 +68,10 @@ contract or `central/`.
     stored history, snapshot or load-survey entry a meter shows), only from its
     allowlist, with its model's function code and a value in range, sent only
     through `Alavi.Selectors.Session`, which saves the values to put back first.
-  - The meter clock, through `Alavi.Modbus.ClockWrite` alone, sent so far
-    only by `mix alavi.clock_write` (`Alavi.ClockTrial`), by hand, to one
-    meter. The collector may move a clock by at most ±2 minutes a day,
+  - The meter clock, through `Alavi.Modbus.ClockWrite` alone, sent only
+    by the daily pass (`Alavi.ClockPass`; Elite 440s so far), where the store
+    switches it on, and by hand by `mix alavi.clock_write` (`Alavi.ClockTrial`),
+    to one meter. The collector may move a clock by at most ±2 minutes a day,
     clear of the quarter hours, to NTP time from a check at most 10 minutes
     old, never to its own unsynced clock: an adjust on a 440, a small forced
     set on a 500, which refuses adjusts. A larger step is sent only

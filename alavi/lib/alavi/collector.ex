@@ -38,7 +38,8 @@ defmodule Alavi.Collector do
   options of an `Alavi.Clock.Windows` to start first, or `:none`; the buffer's
   `clock_status` must read it if there is one. `clock_check` is the options
   of an `Alavi.Clock.Check` but `sink` and `status`, or `:none` for no
-  checks (no NTP servers configured). `pollers` is the name to
+  checks (no NTP servers configured), and then no meter's clock is written, as
+  when it has no `name` for the pollers to ask it by. `pollers` is the name to
   register the `Alavi.Pollers` under; without it they are unnamed (tests that
   start several collectors). The pollers keep their selector records
   (`Alavi.Selectors.Store`) in `selectors` under the buffer's `dir`, the
@@ -141,7 +142,8 @@ defmodule Alavi.Collector do
       raw_log: Keyword.fetch!(opts, :raw_log),
       status: status,
       uplink: nudge,
-      selectors_dir: buffer |> Keyword.fetch!(:dir) |> Path.join("selectors")
+      selectors_dir: buffer |> Keyword.fetch!(:dir) |> Path.join("selectors"),
+      ntp_offset: ntp_offset(Keyword.fetch!(opts, :clock_check))
     ]
 
     pollers = pollers ++ for {:pollers, name} <- opts, do: {:name, name}
@@ -224,6 +226,15 @@ defmodule Alavi.Collector do
     with {:ok, config} <- Config.parse(document, profiles),
          {:ok, digest} <- Digest.digest(document),
          do: {:ok, config, digest}
+  end
+
+  defp ntp_offset(:none), do: :none
+
+  defp ntp_offset(check) do
+    case Keyword.fetch(check, :name) do
+      {:ok, name} -> fn -> Clock.Check.offset(name) end
+      :error -> :none
+    end
   end
 
   defp check([]), do: :none

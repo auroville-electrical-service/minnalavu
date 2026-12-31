@@ -6,6 +6,10 @@ defmodule Alavi.MeterClockWrite do
   side of it, the second nil when the clock could not be read; the store
   refuses a write whose reads are not in its batch, so all are handed to the
   sink in one `Alavi.Sink.record/2`.
+
+  `:outcome_not_kept` is a write recorded only later, from what was kept on
+  disk before it was sent (`Alavi.ClockPass.Unrecorded`): the collector
+  stopped, or the sink refused it. What the meter answered is not known.
   """
 
   alias Alavi.{MissedRead, Reading}
@@ -35,7 +39,7 @@ defmodule Alavi.MeterClockWrite do
           kind: :adjust | :small_set,
           written: NaiveDateTime.t(),
           sent_at: DateTime.t(),
-          outcome: :ok | {:error, Client.write_error()},
+          outcome: :ok | {:error, Client.write_error() | :outcome_not_kept},
           read_before_at: DateTime.t(),
           read_after_at: DateTime.t() | nil
         }
@@ -62,5 +66,6 @@ defmodule Alavi.MeterClockWrite do
 
   defp outcome(:ok), do: {nil, nil, nil}
   defp outcome({:error, :echo_mismatch}), do: {"unexpected_response", nil, "echo_mismatch"}
+  defp outcome({:error, :outcome_not_kept}), do: {"closed", nil, "outcome_not_kept"}
   defp outcome({:error, error}), do: MissedRead.wire_reason(error)
 end

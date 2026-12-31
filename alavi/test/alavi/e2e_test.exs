@@ -18,11 +18,13 @@ defmodule Alavi.EndToEndTest do
     Decode,
     FakeNtp,
     MeterClockRead,
+    MeterClockWrite,
     StoredEntry,
     Uplink,
     Wire
   }
 
+  alias Alavi.ClockPass.Unrecorded
   alias Alavi.Config.{Digest, Saved}
   alias Alavi.Uplink.{HTTP, Target}
   alias Simulator.Meter
@@ -475,6 +477,78 @@ defmodule Alavi.EndToEndTest do
   # Every reply 301 ms late: each answer lands in the (300, 400] ms bucket,
   # with 99 ms to spare for a loaded machine and far inside the timeout, so
   # every percentile is that bucket's bound cut to the exact max.
+  test "a clock a minute fast is set to NTP time and the write stored with its reads and its " <>
+         "check, beside one an earlier collector sent and never recorded",
+       ctx do
+    {id, token} = new_collector!()
+    # 400 s past a quarter hour, and so clear of one.
+    offset_s = Integer.mod(400 - System.os_time(:second), 900)
+    meter = 1 |> Meter.new(Simulator.Profile.load!("elite_440")) |> Meter.clock(offset_s, 0)
+    {_sim, port} = start_chain!(:tcp, [meter])
+    unrecorded!(ctx.tmp_dir, port)
+
+    ntp =
+      FakeNtp.start!(fn request ->
+        at = System.os_time(:nanosecond) + (offset_s - 60) * 1_000_000_000
+        {:reply, FakeNtp.reply(request, at: at)}
+      end)
+
+    check = ["127.0.0.1"] |> Clock.Check.options() |> Keyword.merge(port: ntp, name: :e2e_check)
+    endpoints = [endpoint(port, "tcp", [meter(1, "elite_440")], %{"adjust_clocks" => true})]
+
+    opts = collector_opts(ctx.tmp_dir, config!(endpoints), token, &DateTime.utc_now/0, :none)
+    start_supervised!({Collector, Keyword.merge(opts, clock_check: check)})
+
+    writes = fn ->
+      rows!("""
+      SELECT w.kind::text AS kind, w.reason::text AS reason, w.detail,
+             extract(epoch FROM a.meter_time - b.meter_time)::integer AS step,
+             abs(extract(epoch FROM a.meter_time - w.written)) <= 1 AS landed
+      FROM store.clock_writes w
+      JOIN store.meter_clock_reads b ON (b.collector_id, b.collector_at) = (w.collector_id, w.read_before_at)
+      LEFT JOIN store.meter_clock_reads a ON (a.collector_id, a.collector_at) = (w.collector_id, w.read_after_at)
+      WHERE w.collector_id = '#{id}' ORDER BY w.sent_at
+      """)
+    end
+
+    await!("both writes stored", fn -> length(writes.()) == 2 end)
+
+    assert [
+             %{"reason" => "closed", "detail" => "outcome_not_kept", "step" => nil},
+             %{"kind" => "adjust", "reason" => nil, "step" => step, "landed" => true}
+           ] = writes.()
+
+    assert step in -61..-58
+  end
+
+  defp unrecorded!(dir, port) do
+    endpoint = %{host: "127.0.0.1", port: port}
+
+    before = %MeterClockRead{
+      endpoint: endpoint,
+      unit_id: 1,
+      meter_serial: "SIM-1",
+      profile: "elite_440",
+      profile_version: profiles()["elite_440"].version,
+      meter_time: ~N[2026-11-01 05:36:40],
+      collector_at: ~U[2026-11-01 00:06:00.000001Z]
+    }
+
+    write = %MeterClockWrite{
+      endpoint: endpoint,
+      unit_id: 1,
+      meter_serial: "SIM-1",
+      kind: :adjust,
+      written: ~N[2026-11-01 05:36:00],
+      sent_at: ~U[2026-11-01 00:06:00.000002Z],
+      outcome: {:error, :outcome_not_kept},
+      read_before_at: before.collector_at,
+      read_after_at: nil
+    }
+
+    :ok = Unrecorded.save(Path.join(dir, "selectors/clocks"), before, write)
+  end
+
   test "a meter's latency for a day is stored when the day ends, and its percentiles computed exactly",
        ctx do
     {id, token} = new_collector!()
