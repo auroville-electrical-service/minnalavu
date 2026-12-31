@@ -14,6 +14,7 @@ defmodule Alavi.BufferTest do
     LatencyDayFixture,
     MeterClockRead,
     MeterClockWrite,
+    MeterUtcOffsetRead,
     MissedRead,
     ProbeRead,
     Reading,
@@ -608,6 +609,29 @@ defmodule Alavi.BufferTest do
         %{write | outcome: {:error, {:socket, :econnreset}}},
         check
       ]
+
+      buffer = start!(dir)
+      :ok = Buffer.record(buffer, events)
+      buffer = restart!(dir)
+
+      assert {:ok, %Batch{events: ^events}} = Buffer.take(buffer)
+      assert Buffer.backlog(buffer).oldest == ~U[2026-11-14 02:00:00.25Z]
+    end
+
+    test "UTC offset reads of every outcome are kept, across a restart, the oldest when read",
+         %{tmp_dir: dir} do
+      read = %MeterUtcOffsetRead{
+        endpoint: %{host: "127.0.0.1", port: 5020},
+        unit_id: 1,
+        meter_serial: "SIM-1",
+        read_at: ~U[2026-11-14 02:00:00.25Z],
+        outcome: {:ok, 19_800}
+      }
+
+      events =
+        [read] ++
+          for why <- [:timeout, {:exception, 1}, {:rejected, 2}, {:socket, :econnreset}],
+              do: %{read | outcome: {:error, why}}
 
       buffer = start!(dir)
       :ok = Buffer.record(buffer, events)

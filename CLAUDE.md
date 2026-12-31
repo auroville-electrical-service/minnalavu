@@ -69,9 +69,8 @@ contract or `central/`.
     allowlist, with its model's function code and a value in range, sent only
     through `Alavi.Selectors.Session`, which saves the values to put back first.
   - The meter clock, through `Alavi.Modbus.ClockWrite` alone, sent only
-    by the daily pass (`Alavi.ClockPass`; Elite 440s so far), where the store
-    switches it on, and by hand by `mix alavi.clock_write` (`Alavi.ClockTrial`),
-    to one meter. The collector may move a clock by at most ±2 minutes a day,
+    by the daily pass (`Alavi.ClockPass`), where the store switches it on, and
+    by hand by `mix alavi.clock_write` (`Alavi.ClockTrial`), to one meter. The collector may move a clock by at most ±2 minutes a day,
     clear of the quarter hours, to NTP time from a check at most 10 minutes
     old, never to its own unsynced clock: an adjust on a 440, a small forced
     set on a 500, which refuses adjusts. A larger step is sent only
@@ -79,6 +78,12 @@ contract or `central/`.
     full. Each write is stored raw with the clock read before and after it.
 
   Never write anything else to a meter.
+
+  One read is outside 03/04: `Alavi.Modbus.UtcOffsetRead`, the UTC offset an
+  Elite 500 is set to, by the vendor's function code 65, sent only by the
+  daily pass, once per serial that answers. Code 65 also writes
+  configuration, so the request is a constant, and nothing else is ever sent
+  with that code. The pass writes no 500's clock without +05:30 on record.
 - **Never expose Modbus (port 502) to the internet.** Collectors only make outbound connections.
 - **Deployment data never enters git:** it lives in the gitignored `data/` and the database, not in code, fixtures or commit messages.
 - **Collect cumulative energy registers**, the ones billing takes end − start readings from. Never offer integrated instantaneous power as energy.

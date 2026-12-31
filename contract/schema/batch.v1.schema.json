@@ -121,6 +121,11 @@
       "type": "array",
       "items": { "$ref": "#/$defs/clock_write" }
     },
+    "utc_offset_reads": {
+      "description": "Each read of the UTC offset an Elite 500 is set to, answered or not. A meter that answered is not asked again. Keyed by (endpoint, unit_id, read_at): a resent item is a duplicate. Optional: a batch with no such read in it has none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/utc_offset_read" }
+    },
     "probe_reads": {
       "description": "The reads of each probe of a unit the polling config lists under its endpoint's probe: per loaded profile, its identity reads at its own addresses. A probe runs when the endpoint's poller starts, then daily. Keyed by (endpoint, unit_id, probed_at, profile, check): a resent item is a duplicate. Optional: a batch with no probe in it has none.",
       "type": "array",
@@ -597,6 +602,79 @@
         },
         "meter_time": { "$ref": "#/$defs/meter_time" },
         "collector_at": { "$ref": "#/$defs/collector_time" }
+      }
+    },
+    "utc_offset_read": {
+      "description": "The UTC offset one meter is set to, or why it was not read.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "unit_id",
+        "meter_serial",
+        "read_at",
+        "utc_offset_s",
+        "reason",
+        "exception_code",
+        "detail"
+      ],
+      "properties": {
+        "endpoint": { "$ref": "#/$defs/endpoint" },
+        "unit_id": { "$ref": "#/$defs/unit_id" },
+        "meter_serial": {
+          "description": "The serial the meter reported in the visit it was asked in.",
+          "type": "string",
+          "minLength": 1
+        },
+        "read_at": {
+          "description": "When the read ended, by the collector's clock.",
+          "$ref": "#/$defs/collector_time"
+        },
+        "utc_offset_s": {
+          "description": "Seconds ahead of UTC, as the meter gave it, whatever it is, or null when it was not read.",
+          "type": ["integer", "null"],
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "reason": {
+          "description": "Why it was not read, as a missed read's reason, or null when it was.",
+          "enum": [
+            null,
+            "timeout",
+            "closed",
+            "exception",
+            "unexpected_response",
+            "malformed_response",
+            "bad_crc",
+            "malformed_frame",
+            "socket"
+          ]
+        },
+        "exception_code": {
+          "description": "The Modbus exception code when reason is exception, else null.",
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 255
+        },
+        "detail": {
+          "description": "More about the reason, for people (a socket error, the meter's own refusal code), or null.",
+          "type": ["string", "null"],
+          "maxLength": 200
+        }
+      },
+      "if": { "properties": { "reason": { "const": null } } },
+      "then": {
+        "properties": {
+          "utc_offset_s": { "type": "integer" },
+          "exception_code": { "type": "null" },
+          "detail": { "type": "null" }
+        }
+      },
+      "else": {
+        "properties": { "utc_offset_s": { "type": "null" } },
+        "if": { "properties": { "reason": { "const": "exception" } } },
+        "then": { "properties": { "exception_code": { "type": "integer" } } },
+        "else": { "properties": { "exception_code": { "type": "null" } } }
       }
     },
     "clock_write": {

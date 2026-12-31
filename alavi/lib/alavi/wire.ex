@@ -14,6 +14,7 @@ defmodule Alavi.Wire do
     LatencyDay,
     MeterClockRead,
     MeterClockWrite,
+    MeterUtcOffsetRead,
     MissedRead,
     ProbeRead,
     Reading,
@@ -26,7 +27,7 @@ defmodule Alavi.Wire do
   @doc """
   `sent_at` is the collector's clock. `firmware_reads`, `clock_checks`,
   `latency`, `stored_entries`, `meter_clock_reads`, `clock_writes`,
-  `fill_results` and `probe_reads` only when the batch holds any; the backlog's `config` only from a
+  `utc_offset_reads`, `fill_results` and `probe_reads` only when the batch holds any; the backlog's `config` only from a
   collector that fetches its config, `:none` otherwise.
   """
   @spec batch(Batch.t(), DateTime.t(), Buffer.backlog(), ConfigKeeper.report() | :none) ::
@@ -49,6 +50,7 @@ defmodule Alavi.Wire do
     |> optional("stored_entries", wire(events, StoredEntry))
     |> optional("meter_clock_reads", wire(events, MeterClockRead))
     |> optional("clock_writes", wire(events, MeterClockWrite))
+    |> optional("utc_offset_reads", wire(events, MeterUtcOffsetRead))
     |> optional("fill_results", wire(events, FillResult))
     |> optional("probe_reads", wire(events, ProbeRead))
   end

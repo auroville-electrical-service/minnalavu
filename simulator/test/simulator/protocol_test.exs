@@ -164,6 +164,25 @@ defmodule Simulator.ProtocolTest do
     end
   end
 
+  describe "respond/6, function code 65" do
+    @request <<65, 3, 0, 5, 0, 0x86, 3, 25, 1, 0x81, 0x4F>>
+
+    test "a 500 gives the UTC offset it is set to; a 440, and any other request, exception 01",
+         %{meters: [meter]} do
+      ist = Meter.zone(meter, 19_800)
+      reply = <<65, 7, 0, 5, 0, 0x86, 3, 6, 0, 0x58, 0x4D, 0, 0, 0x4D16::16>>
+      assert {:reply, ^reply} = Protocol.respond([ist], %Faults{}, 1, @request, :silent, @at)
+
+      write = <<65, 3, 0, 5, 0, 0x86, 7, 25, 1, 0, 0>>
+      assert {:reply, <<0xC1, 1>>} = Protocol.respond([ist], %Faults{}, 1, write, :silent, @at)
+
+      e440 = Meter.new(1, Profile.load!("elite_440"))
+
+      assert {:reply, <<0xC1, 1>>} =
+               Protocol.respond([e440], %Faults{}, 1, @request, :silent, @at)
+    end
+  end
+
   describe "encode_response/4" do
     test "noise goes before an RTU response and not a TCP one" do
       faults = %Faults{noise: <<0xFF, 0>>}

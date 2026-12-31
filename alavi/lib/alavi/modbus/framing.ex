@@ -6,7 +6,7 @@ defmodule Alavi.Modbus.Framing do
     is matched to its request only by order.
   """
 
-  alias Alavi.Modbus.{ClockWrite, CRC, PDU, Selector}
+  alias Alavi.Modbus.{ClockWrite, CRC, PDU, Selector, UtcOffsetRead}
 
   @type t :: :tcp | :rtu_over_tcp
   @type unit_id :: 0..255
@@ -17,7 +17,7 @@ defmodule Alavi.Modbus.Framing do
   @type expected :: %{
           transaction_id: transaction_id(),
           unit_id: unit_id(),
-          function_code: 3 | 4 | Selector.function_code()
+          function_code: 3 | 4 | 65 | Selector.function_code()
         }
   @type skipped :: :stale | :noise | :bad_crc
   @typedoc "A stale reply's unit, and whether it carried data or an exception, with its code."
@@ -38,6 +38,11 @@ defmodule Alavi.Modbus.Framing do
   def encode_clock(framing, transaction_id, unit_id, request),
     do: frame(framing, transaction_id, unit_id, ClockWrite.bytes(request))
 
+  # contract: test/alavi/modbus/framing_test.exs "encode_utc_offset/3"
+  @spec encode_utc_offset(t(), transaction_id(), unit_id()) :: binary()
+  def encode_utc_offset(framing, transaction_id, unit_id),
+    do: frame(framing, transaction_id, unit_id, UtcOffsetRead.bytes())
+
   defp frame(:tcp, transaction_id, unit_id, pdu),
     do: <<transaction_id::16, 0::16, byte_size(pdu) + 1::16, unit_id, pdu::binary>>
 
@@ -47,8 +52,8 @@ defmodule Alavi.Modbus.Framing do
   # contract: test/alavi/modbus/framing_test.exs "decode_response/2"
   @doc """
   RTU decoding assumes the frame answers a read (function code 03/04), a
-  selector or clock write (06/16, a fixed four bytes after the code) or is an
-  exception.
+  selector or clock write (06/16, a fixed four bytes after the code) or a UTC
+  offset read (65, by its own length), or is an exception.
   """
   @spec decode_response(t(), binary()) ::
           {:ok, frame(), binary()} | :incomplete | {:error, decode_error()}
@@ -80,6 +85,14 @@ defmodule Alavi.Modbus.Framing do
   def decode_response(:rtu_over_tcp, <<_unit, fc, _::binary>> = buffer) when fc in [6, 16],
     do: take_rtu(buffer, 6)
 
+  def decode_response(:rtu_over_tcp, <<_unit, 65, _::binary>> = buffer) do
+    case offset_reply_size(buffer, 1) do
+      {:ok, size} -> take_rtu(buffer, 1 + size)
+      :incomplete -> :incomplete
+      :error -> {:error, :malformed_frame}
+    end
+  end
+
   def decode_response(:rtu_over_tcp, <<_unit, fc, _::binary>>) when fc not in [3, 4],
     do: {:error, :malformed_frame}
 
@@ -92,7 +105,9 @@ defmodule Alavi.Modbus.Framing do
   `:unexpected_response`; a stale one (`:stale`) is skipped, so a device that echoes
   the wrong id times out rather than failing as unexpected. `{:rejected, why, rest}`:
   a gateway's lone 0B under another unit, and only that: not the reply, but
-  taken whole, so it leaves the stream in step.
+  taken whole, so it leaves the stream in step. A UTC offset read's TCP reply
+  is taken by its own length: the vendor's software does not go by the MBAP
+  length on that code.
   """
   @spec take_reply(t(), binary(), expected()) ::
           {:ok, binary(), binary()}
@@ -100,6 +115,20 @@ defmodule Alavi.Modbus.Framing do
           | {:rejected, :unexpected_response, binary()}
           | :incomplete
           | {:error, decode_error() | :unexpected_response}
+  def take_reply(:tcp, <<tid::16, 0::16, _len::16, unit, 65, _::binary>> = buffer, %{
+        transaction_id: tid,
+        unit_id: unit,
+        function_code: 65
+      }) do
+    with {:ok, size} <- offset_reply_size(buffer, 7),
+         <<_header::binary-7, pdu::binary-size(^size), rest::binary>> <- buffer do
+      {:ok, pdu, rest}
+    else
+      :error -> {:error, :malformed_frame}
+      _short -> :incomplete
+    end
+  end
+
   def take_reply(:tcp, buffer, expected) do
     case decode_response(:tcp, buffer) do
       {:ok, frame, rest} -> tcp_reply(frame, rest, expected)
@@ -116,12 +145,16 @@ defmodule Alavi.Modbus.Framing do
       {:ok, %{pdu: pdu}, rest} -> {:ok, pdu, rest}
       :incomplete -> :incomplete
       {:error, :bad_crc} -> {:skip, :bad_crc, binary_part(buffer, 1, byte_size(buffer) - 1)}
+      {:error, :malformed_frame} -> {:skip, :noise, binary_part(buffer, 1, byte_size(buffer) - 1)}
     end
   end
 
   def take_reply(:rtu_over_tcp, <<unit>>, %{unit_id: unit}), do: :incomplete
   def take_reply(:rtu_over_tcp, <<>>, _expected), do: :incomplete
   def take_reply(:rtu_over_tcp, <<_noise, rest::binary>>, _expected), do: {:skip, :noise, rest}
+
+  defp offset_reply_size(buffer, header),
+    do: UtcOffsetRead.reply_size(binary_part(buffer, header, byte_size(buffer) - header))
 
   defp tcp_reply(%{transaction_id: tid, unit_id: unit, pdu: pdu}, rest, %{
          transaction_id: tid,

@@ -20,6 +20,7 @@ defmodule Alavi.Buffer.Codec do
     LatencyDay,
     MeterClockRead,
     MeterClockWrite,
+    MeterUtcOffsetRead,
     MissedRead,
     ProbeRead,
     Reading,
@@ -147,6 +148,11 @@ defmodule Alavi.Buffer.Codec do
     {:meter_clock_write, w.endpoint.host, w.endpoint.port, w.unit_id, w.meter_serial, w.kind,
      naive(w.written), iso(w.sent_at), w.outcome, iso(w.read_before_at),
      w.read_after_at && iso(w.read_after_at)}
+  end
+
+  defp encode_event(%MeterUtcOffsetRead{} = r) do
+    {:meter_utc_offset_read, r.endpoint.host, r.endpoint.port, r.unit_id, r.meter_serial,
+     iso(r.read_at), r.outcome}
   end
 
   defp encode_event(%ProbeRead{} = p) do
@@ -305,6 +311,16 @@ defmodule Alavi.Buffer.Codec do
       outcome: outcome,
       read_before_at: datetime(read_before_at),
       read_after_at: read_after_at && datetime(read_after_at)
+    }
+  end
+
+  defp decode_event({:meter_utc_offset_read, host, port, unit_id, serial, read_at, outcome}) do
+    %MeterUtcOffsetRead{
+      endpoint: %{host: host, port: port},
+      unit_id: unit_id,
+      meter_serial: serial,
+      read_at: datetime(read_at),
+      outcome: outcome
     }
   end
 

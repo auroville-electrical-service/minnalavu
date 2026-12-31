@@ -15,23 +15,29 @@ defmodule Alavi.ClockPass do
   nor, unless it confirmed the write, the time it would have read without it. A
   gateway's or a busy meter's exception is no refusal.
 
-  Only models in `writes?/1`: an Elite 500 is sent none until its own UTC
-  offset is on record, which nothing reads yet.
+  An Elite 440 is sent an adjust, an Elite 500, which refuses those, a small
+  set. The 500 takes a written time as UTC and adds the offset it is set to,
+  so it is asked that offset first, once (`Alavi.ClockPass.UtcOffset`), and
+  sent nothing unless it is +05:30. A 500 whose clock a write leaves at a time
+  nobody sent stops the writes to every 500 (`Alavi.ClockPass.ModelStop`).
   """
 
   require Logger
 
-  alias Alavi.ClockPass.{Mark, Unrecorded}
+  alias Alavi.ClockPass.{Mark, ModelStop, Unrecorded, UtcOffset}
   alias Alavi.Config.Meter
   alias Alavi.Decode.Stored, as: Decode
-  alias Alavi.{LocalTime, MeterClockRead, MeterClockWrite, Sink}
+  alias Alavi.{LocalTime, MeterClockRead, MeterClockWrite, MeterUtcOffsetRead, Sink}
   alias Alavi.Modbus.{Client, ClockWrite}
 
-  @models ["elite_440"]
+  @models ["elite_440", "elite_500"]
+  @asked_offset ["elite_500"]
+  # The meters' local time, India's.
+  @utc_offset_s 19_800
   @threshold_ms 30_000
   @far_ms 2 * 60 * 60 * 1_000
   @landed_ms 3_000
-  # Acknowledge, busy, and the gateway's own two: the meter did not judge the write.
+  # Acknowledge, busy, and the gateway's own two: the meter did not judge the request.
   @passing [0x05, 0x06, 0x0A, 0x0B]
 
   @typedoc "The poller's state, of which only these are read here."
@@ -71,34 +77,40 @@ defmodule Alavi.ClockPass do
   def writes?(%Meter{profile: profile}),
     do: profile.name in @models and profile.meter_clock != nil
 
-  # contract: test/alavi/clock_pass_test.exs "plan/4"
+  # contract: test/alavi/clock_pass_test.exs "plan/3"
   @doc """
   What to do with a clock of `model` that reads `meter_now` at the NTP time
-  `ntp_now`, both in the meter's local time, `zone_offset_s` ahead of UTC.
+  `ntp_now`, both in the meter's local time.
   `{:far, ms}` is how far ahead of NTP time the clock is.
   """
-  @spec plan(ClockWrite.model(), NaiveDateTime.t(), NaiveDateTime.t(), integer()) :: plan()
-  def plan(model, meter_now, ntp_now, zone_offset_s) do
+  @spec plan(ClockWrite.model(), NaiveDateTime.t(), NaiveDateTime.t()) :: plan()
+  def plan(model, meter_now, ntp_now) do
     ahead = NaiveDateTime.diff(meter_now, ntp_now, :millisecond)
 
     cond do
       abs(ahead) <= @threshold_ms -> :near
       abs(ahead) > @far_ms -> {:far, ahead}
-      true -> stepped(model, meter_now, -ahead, zone_offset_s)
+      true -> stepped(model, meter_now, -ahead)
     end
   end
 
   # Half a second more, as the write drops the fraction.
-  defp stepped(model, meter_now, behind, zone_offset_s) do
+  defp stepped(model, meter_now, behind) do
     max = ClockWrite.max_step_s() * 1_000
     to = NaiveDateTime.add(meter_now, (behind + 500) |> min(max) |> max(-max), :millisecond)
 
-    case ClockWrite.adjust(model, meter_now, to, zone_offset_s) do
+    case request(model, meter_now, to) do
       {:ok, write} -> {:write, write}
       # The clock reads in whole seconds, so a second more than asked.
       {:error, {:near_boundary, ms}} -> {:wait, ms + 1_000}
     end
   end
+
+  defp request("elite_440" = model, meter_now, to),
+    do: ClockWrite.adjust(model, meter_now, to, @utc_offset_s)
+
+  defp request("elite_500" = model, meter_now, to),
+    do: ClockWrite.small_set(model, meter_now, to, @utc_offset_s)
 
   # contract: test/alavi/clock_pass_test.exs "step/3"
   @spec step(Meter.t(), state(), io()) :: {result(), state()}
@@ -110,47 +122,125 @@ defmodule Alavi.ClockPass do
   end
 
   defp identified(meter, serial, state, io) do
-    case Mark.load(state.clocks_dir, serial) do
-      {:ok, %Mark{stopped: nil, day: day}} ->
-        timed(meter, serial, day, state, io)
+    model = meter.profile.name
 
-      :none ->
-        timed(meter, serial, nil, state, io)
-
-      {:ok, %Mark{stopped: why}} ->
-        warn(state, meter, "its clock is not written, for #{why}; #{clear(state, serial)}")
+    with {:ok, last_day} <- meter_open(state, serial),
+         :ok <- model_open(state, model),
+         {:ok, state} <- offset_open(model in @asked_offset, meter, serial, state, io) do
+      timed(meter, serial, last_day, state, io)
+    else
+      {:stopped, why} ->
+        warn(state, meter, "its clock is not written, for #{why}")
         {:done, state}
 
-      {:error, {:unreadable, path, why}} ->
-        warn(state, meter, "its clock is not written: #{path} does not read (#{why})")
+      {:stopped, why, state} ->
+        warn(state, meter, "its clock is not written, for #{why}")
         {:done, state}
     end
   end
 
+  # The last day it was written, nil if never.
+  defp meter_open(state, serial) do
+    case Mark.load(state.clocks_dir, serial) do
+      {:ok, %Mark{stopped: nil, day: day}} -> {:ok, day}
+      :none -> {:ok, nil}
+      {:ok, %Mark{stopped: why}} -> {:stopped, "#{why}; #{clear(state, serial)}"}
+      {:error, unreadable} -> {:stopped, unreadable(unreadable)}
+    end
+  end
+
+  defp model_open(state, model) do
+    case ModelStop.load(state.clocks_dir, model) do
+      :none -> :ok
+      {:ok, why} -> {:stopped, "#{why}; #{clear_model(state, model)}"}
+      {:error, unreadable} -> {:stopped, unreadable(unreadable)}
+    end
+  end
+
+  defp offset_open(false, _meter, _serial, state, _io), do: {:ok, state}
+
+  defp offset_open(true, meter, serial, state, io) do
+    case UtcOffset.load(state.clocks_dir, serial) do
+      {:ok, answer} -> offset_judged(answer, serial, state)
+      :none -> ask_offset(meter, serial, state, io)
+      {:error, unreadable} -> {:stopped, unreadable(unreadable), state}
+    end
+  end
+
+  defp offset_judged({:offset, @utc_offset_s}, _serial, state), do: {:ok, state}
+
+  defp offset_judged({:offset, seconds}, serial, state),
+    do: {:stopped, "it is set #{seconds} s ahead of UTC; #{ask_again(state, serial)}", state}
+
+  defp offset_judged({:refused, why}, serial, state),
+    do: {:stopped, "it does not give its UTC offset, #{why}; #{ask_again(state, serial)}", state}
+
+  # Kept on disk only once the sink has it: an answer it did not take is asked
+  # for again, rather than never reaching the store.
+  defp ask_offset(meter, serial, state, io) do
+    {outcome, state} =
+      io.client.(state, fn client ->
+        case Client.read_utc_offset(client, meter.unit_id) do
+          {:ok, seconds, client} -> {{:ok, seconds}, client}
+          {:error, error, client} -> {{:error, error}, client}
+        end
+      end)
+
+    read = %MeterUtcOffsetRead{
+      endpoint: endpoint(state),
+      unit_id: meter.unit_id,
+      meter_serial: serial,
+      read_at: state.clock.(),
+      outcome: outcome
+    }
+
+    with :ok <- Sink.record(state.sink, [read]),
+         {:ok, answer} <- answer(outcome),
+         :ok <- UtcOffset.save(state.clocks_dir, serial, answer) do
+      offset_judged(answer, serial, state)
+    else
+      {:error, why} -> {:stopped, "its UTC offset is not on record: #{inspect(why)}", state}
+    end
+  end
+
+  # What the meter itself said is not asked again; anything else is, the next day.
+  defp answer({:ok, seconds}), do: {:ok, {:offset, seconds}}
+
+  defp answer({:error, {:exception, code}}) when code not in @passing,
+    do: {:ok, {:refused, "exception #{code}"}}
+
+  defp answer({:error, {:rejected, code}}), do: {:ok, {:refused, "rejected with code #{code}"}}
+  defp answer({:error, _error} = unanswered), do: unanswered
+
+  defp unreadable({:unreadable, path, why}), do: "#{path} does not read (#{why})"
+
   defp clear(state, serial),
     do: "to have it written again, delete #{Mark.path(state.clocks_dir, serial)}"
+
+  defp clear_model(state, model),
+    do: "to have any #{model} written again, delete #{ModelStop.path(state.clocks_dir, model)}"
+
+  defp ask_again(state, serial),
+    do: "to have it asked again, delete #{UtcOffset.path(state.clocks_dir, serial)}"
 
   defp timed(meter, serial, last_day, state, io) do
     with {%{} = before, state} <- read_clock(meter, serial, state, io),
          {{:ok, offset_ms}, state} <- {io.offset.(), state} do
-      utc = DateTime.add(state.clock.(), offset_ms, :millisecond)
-      ntp_now = LocalTime.of(utc)
+      ntp_now = state.clock.() |> DateTime.add(offset_ms, :millisecond) |> LocalTime.of()
       day = NaiveDateTime.to_date(ntp_now)
 
       if last_day != nil and not Date.after?(day, last_day) do
         {:done, state}
       else
-        plan = plan(meter.profile.name, now(before), ntp_now, zone_s(utc, ntp_now))
-        planned(plan, meter, before, day, state, io)
+        meter.profile.name
+        |> plan(now(before), ntp_now)
+        |> planned(meter, before, day, state, io)
       end
     else
       {nil, state} -> {:done, state}
       {{:error, :unanswered}, state} -> {:no_time, state}
     end
   end
-
-  defp zone_s(utc, local),
-    do: local |> NaiveDateTime.diff(DateTime.to_naive(utc), :millisecond) |> div(1_000)
 
   defp planned(:near, _meter, _before, _day, state, _io), do: {:done, state}
   defp planned({:wait, ms}, _meter, _before, _day, state, _io), do: {{:wait, ms}, state}
@@ -210,7 +300,7 @@ defmodule Alavi.ClockPass do
   end
 
   defp stop({:error, {:exception, code}}, _sent, _before, _after) when code not in @passing,
-    do: "it refused a write, exception #{code}"
+    do: {:refused, "it refused a write, exception #{code}"}
 
   defp stop(_outcome, _sent, _before, nil), do: nil
 
@@ -225,7 +315,7 @@ defmodule Alavi.ClockPass do
         nil
 
       true ->
-        "it read #{div(off, 1_000)} s from the time written just after a write"
+        {:astray, "it read #{div(off, 1_000)} s from the time written just after a write"}
     end
   end
 
@@ -239,17 +329,28 @@ defmodule Alavi.ClockPass do
     )
   end
 
-  defp judged(why, meter, write, day, state) do
+  defp judged({kind, why}, meter, write, day, state) do
     warn(state, meter, "no more writes to its clock: #{why}; #{clear(state, write.meter_serial)}")
-
-    with {:error, reason} <- Mark.save(state.clocks_dir, mark(write, day, why)),
-         do:
-           warn(
-             state,
-             meter,
-             "that its clock is not to be written is not kept: #{inspect(reason)}"
-           )
+    state.clocks_dir |> Mark.save(mark(write, day, why)) |> kept(meter, state)
+    if kind == :astray, do: stop_model(meter, write, why, state)
   end
+
+  # Only the 500's writes go by an offset that could be wrong on every meter.
+  defp stop_model(%Meter{profile: %{name: model}} = meter, write, why, state)
+       when model in @asked_offset do
+    warn(state, meter, "no more writes to any #{model}'s clock; #{clear_model(state, model)}")
+
+    state.clocks_dir
+    |> ModelStop.save(model, "#{write.meter_serial}: #{why}")
+    |> kept(meter, state)
+  end
+
+  defp stop_model(_meter, _write, _why, _state), do: :ok
+
+  defp kept(:ok, _meter, _state), do: :ok
+
+  defp kept({:error, reason}, meter, state),
+    do: warn(state, meter, "that its clock is not to be written is not kept: #{inspect(reason)}")
 
   # Not recorded, the write stays on disk for `settle/1`.
   defp record(state, meter, events) do

@@ -51,6 +51,9 @@ finding only if their pattern changes:
 | `no session opened, nothing written: {:moved, …}`, then `… taken as found, to be put back at …` | a selector another client moved: its store is refused until the selector has held one value for 24 hours. One refused for more than a few nights is a finding. |
 | `bytes skipped before the reply (stale transaction id)` | a late reply to an abandoned request, discarded |
 | `no more writes to its clock: …`, then daily `its clock is not written, for …` | a clock write a meter refused, or that left its clock at a time nobody sent: a finding. Once understood, delete the file the line names to have it written again |
+| `no more writes to any elite_500's clock` | a 500's clock read a time nobody sent just after a write: every 500 is stopped. Find out why before deleting the two files the lines name. |
+| `its clock is not written, for it is set … s ahead of UTC` / `for it does not give its UTC offset` | a 500 not at +05:30, or that refused the question, daily: a finding, for the meter's settings |
+| `its clock is not written, for its UTC offset is not on record: …` | no answer came; asked again the next day. Daily on every 500 behind one gateway: the gateway does not pass function code 65 |
 | `a selector restore is owed`, `selector restore failed (attempt N) … :unreachable`, then `selectors restored and read back; nothing owed` | a put-back owed while the endpoint was down, settled when it returned. While it is down only the first try is logged, and the endpoint's own lines end in `; a selector restore is owed`. A restore that never settles is a finding. |
 
 The endpoints that go down and come back, in time order (`connected to` is

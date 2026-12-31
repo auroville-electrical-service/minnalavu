@@ -29,8 +29,9 @@ Each directory has a README with the detail.
 
 ## Modbus writes
 
-The collector reads only (function codes 03 and 04), with two narrow
-exceptions: a selector register that chooses which stored entry a meter shows,
+The collector reads only (function codes 03 and 04, and one fixed request of the
+vendor's code 65 that reads an Elite 500's UTC offset,
+`Alavi.Modbus.UtcOffsetRead`), with two narrow exceptions: a selector register that chooses which stored entry a meter shows,
 from an allowlist and put back afterwards (`Alavi.Modbus.Selector`), and the
 meter clock (`Alavi.Modbus.ClockWrite`: a bounded daily adjustment where the store
 switches it on, or a set on an operator's command, sent by hand by

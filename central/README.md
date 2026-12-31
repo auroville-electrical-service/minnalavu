@@ -82,6 +82,12 @@ The directory is not named `minnalavu/`, since that is the repo itself.
   the meter did not confirm it (`reason` NULL when it did), and
   `read_before_at` and `read_after_at`, foreign keys to the meter-clock reads
   either side of it. No view reads it yet.
+  `utc_offset_reads`: each read of the UTC offset an Elite 500 is set to,
+  keyed on `(collector_id, endpoint_host, endpoint_port, unit_id, read_at)`,
+  with the serial and `utc_offset_s`, or `reason` where it was not read. No
+  view reads it yet; the 500s not known to be at +05:30:
+  `SELECT DISTINCT ON (meter_serial) * FROM store.utc_offset_reads ORDER BY
+  meter_serial, utc_offset_s IS NULL, read_at DESC`, then the rows without 19800.
   `batches` (one row per batch, as first received), `uploads` (every arrival of a batch, with the collector's
   backlog), `reading_conflicts` (a reading whose key was already taken by one
   with other content) and `collectors`. Nothing in `store` can be updated,
@@ -744,7 +750,7 @@ per upload in `store.uploads` and shown in `health.collectors`.
   missed reads `received`, `inserted` and `duplicate`, and firmware reads
   `received`, `inserted`, `duplicate` and `conflicting` (a conflicting one is
   counted, not kept), and clock checks, latency entries, stored entries,
-  meter-clock reads and clock writes the same (a conflicting stored entry is kept in
+  meter-clock reads, clock writes and UTC offset reads the same (a conflicting stored entry is kept in
   `store.stored_entry_conflicts`, a conflicting meter-clock read in
   `store.meter_clock_read_conflicts`), and `config_digest` (above). Stored
   entries and meter-clock reads are counted per upload in `store.uploads` too, as

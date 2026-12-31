@@ -189,6 +189,13 @@ defmodule Simulator.Meter do
   def zone(%__MODULE__{clock: clock} = meter, zone_s) when is_integer(zone_s),
     do: %{meter | clock: %{clock | zone_s: zone_s}}
 
+  @doc "The UTC offset the meter reports by function code 65, in seconds; only an Elite 500 has one."
+  @spec utc_offset(t()) :: {:ok, integer()} | :none
+  def utc_offset(%__MODULE__{profile: %Profile{name: "elite_500"}, clock: clock}),
+    do: {:ok, clock.zone_s}
+
+  def utc_offset(_meter), do: :none
+
   @doc "Anchor the meter at host time `host_ms`: its drift and its stores count from there."
   @spec anchor(t(), integer()) :: t()
   def anchor(%__MODULE__{clock: clock} = meter, host_ms),

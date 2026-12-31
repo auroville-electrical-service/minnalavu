@@ -537,6 +537,54 @@ defmodule Alavi.Modbus.ClientTest do
     end
   end
 
+  describe "read_utc_offset/2" do
+    for framing <- [:tcp, :rtu_over_tcp] do
+      test "#{framing}: a 500 gives its offset, and the connection goes on" do
+        ctx = start_chain(unquote(framing))
+        {:ok, client} = connect(ctx)
+        assert {:ok, 0, client} = Client.read_utc_offset(client, 3)
+        assert {:ok, [_, _], _client} = Client.read(client, 1, :holding, 199, 2)
+      end
+
+      test "#{framing}: a meter without the code refuses it, and keeps the connection" do
+        ctx = start_chain(unquote(framing))
+        {:ok, client} = connect(ctx)
+
+        assert {:error, {:exception, 1}, %Client{socket: socket}} =
+                 Client.read_utc_offset(client, 1)
+
+        assert socket != nil
+      end
+    end
+
+    test "is sent once, though the gateway missed the meter, and closes on no reply or a bad one" do
+      me = self()
+
+      miss = fn request ->
+        send(me, :sent)
+        tcp_reply(3, <<0xC1, 0x0B>>).(request)
+      end
+
+      {:ok, client} = crc_client(replies([miss, miss]), false)
+
+      assert {:error, {:exception, 0x0B}, _client} =
+               client |> Client.gateway_retries(2) |> Client.read_utc_offset(3)
+
+      assert_received :sent
+      refute_received :sent
+
+      {:ok, client} = crc_client(reply_once(tcp_reply(3, <<65, 1, 0, 5, 0, 0, 0, 0, 0>>)), false)
+
+      assert {:error, :malformed_response, %Client{socket: nil}} =
+               Client.read_utc_offset(client, 3)
+
+      ctx = start_chain(:tcp)
+      Simulator.faults(ctx.sim, silent_units: [3])
+      {:ok, client} = connect(ctx)
+      assert {:error, :timeout, %Client{socket: nil}} = Client.read_utc_offset(client, 3)
+    end
+  end
+
   describe "write_selector/3" do
     for framing <- [:tcp, :rtu_over_tcp] do
       test "#{framing}: each model's selector is written with its own code, and reads back" do

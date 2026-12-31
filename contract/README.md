@@ -225,7 +225,12 @@ it, has `reason` `closed`, `detail` `outcome_not_kept` and no read after.
 reads either side of it, the second null when the clock could not be read; both
 reads are in the same batch, or the store refuses it. The step a write made is
 the reads' to give. Ingest keys an item on (collector, `endpoint`, `unit_id`,
-`sent_at`). A batch may
+`sent_at`). A batch may also carry `utc_offset_reads`: each read of the UTC offset
+an Elite 500 is set to, which the meter adds to a time written to it. An item names
+the meter, `read_at` (the collector's clock) and `utc_offset_s`, seconds ahead of
+UTC as the meter gave it, whatever it is; or null, with the `reason`,
+`exception_code` and `detail` of a clock write's. Ingest keys an item on
+(collector, `endpoint`, `unit_id`, `read_at`). A batch may
 also carry `fill_results`: one item per meter and store a fill request
 named, once the collector has copied what the meter holds of the request's
 range (its entries go in `stored_entries`, with the request's `request_id`):

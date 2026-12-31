@@ -41,6 +41,14 @@ defmodule Alavi.Modbus.FramingTest do
     end
   end
 
+  describe "encode_utc_offset/3" do
+    test "frames the vendor's request, its MBAP length the true one" do
+      pdu = <<65, 3, 0, 5, 0, 0x86, 3, 25, 1, 0x81, 0x4F>>
+      assert Framing.encode_utc_offset(:tcp, 7, 1) == <<7::16, 0::16, 12::16, 1, pdu::binary>>
+      assert Framing.encode_utc_offset(:rtu_over_tcp, 0, 1) == CRC.append(<<1, pdu::binary>>)
+    end
+  end
+
   describe "decode_response/2" do
     test "an RTU echo of a selector or clock write decodes" do
       for pdu <- [<<6, 520::16, 1::16>>, <<16, 900::16, 1::16>>, <<16, 173::16, 2::16>>] do
@@ -108,6 +116,35 @@ defmodule Alavi.Modbus.FramingTest do
   end
 
   describe "take_reply/3" do
+    @offset_reply <<65, 7, 0, 5, 0, 0x86, 3, 6, 0, 0x58, 0x4D, 0, 0, 0x4D16::16>>
+
+    test "a UTC offset reply over TCP is taken by its own length, whatever the MBAP length" do
+      expected = %{transaction_id: 5, unit_id: 1, function_code: 65}
+
+      for len <- [6, 16, 200] do
+        frame = <<5::16, 0::16, len::16, 1, @offset_reply::binary>>
+        assert {:ok, @offset_reply, "x"} = Framing.take_reply(:tcp, frame <> "x", expected)
+
+        for n <- 0..(byte_size(frame) - 1),
+            do: assert(:incomplete = Framing.take_reply(:tcp, binary_part(frame, 0, n), expected))
+      end
+
+      stale = response_frame(:tcp, 4, 1, <<3, 2, 0, 1>>)
+      assert {:skip, :stale, "x"} = Framing.take_reply(:tcp, stale <> "x", expected)
+
+      assert {:error, :malformed_frame} =
+               Framing.take_reply(:tcp, <<5::16, 0::16, 16::16, 1, 65, 255, 255>>, expected)
+    end
+
+    test "a UTC offset reply over RTU is taken by its own length, after noise that starts like it" do
+      expected = %{transaction_id: 0, unit_id: 1, function_code: 65}
+      buffer = <<1, 65, 255, 255>> <> response_frame(:rtu_over_tcp, 0, 1, @offset_reply)
+
+      assert {{:ok, @offset_reply, ""}, _skipped} = take_all(:rtu_over_tcp, buffer, expected)
+      short = CRC.append(<<1, @offset_reply::binary>>) |> binary_part(0, 17)
+      assert :incomplete = Framing.take_reply(:rtu_over_tcp, short, expected)
+    end
+
     test "take_reply skips a TCP reply to another request and rejects one from another unit" do
       expected = %{transaction_id: 5, unit_id: 1, function_code: 4}
       stale = response_frame(:tcp, 4, 1, <<4, 2, 0, 1>>)

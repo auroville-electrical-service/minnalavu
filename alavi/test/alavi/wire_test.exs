@@ -4,7 +4,7 @@ defmodule Alavi.WireTest do
   alias Alavi.Buffer.Batch
   alias Alavi.{Clock, ClockCheck, ClockCheckFixture, FirmwareRead, LatencyDay, LatencyDayFixture}
   alias Alavi.{FillResult, MeterClockRead, MeterClockWrite, MissedRead, ProbeRead, Reading}
-  alias Alavi.{StoredEntry, Wire}
+  alias Alavi.{MeterUtcOffsetRead, StoredEntry, Wire}
 
   doctest Alavi.Clock
   doctest Alavi.Wire
@@ -606,6 +606,53 @@ defmodule Alavi.WireTest do
 
       assert Enum.map(wire["clock_writes"], &{&1["reason"], &1["exception_code"], &1["detail"]}) ==
                Enum.map(named, &elem(&1, 1))
+    end
+  end
+
+  describe "MeterUtcOffsetRead.to_wire/1" do
+    test "an offset, or why there is none, each valid in the schema, and no read, none sent" do
+      read = %MeterUtcOffsetRead{
+        endpoint: @endpoint,
+        unit_id: 9,
+        meter_serial: "SIM-9",
+        read_at: ~U[2026-11-14 02:00:00.25Z],
+        outcome: {:ok, 19_800}
+      }
+
+      named = [
+        {{:exception, 1}, {"exception", 1, nil}},
+        {{:rejected, 2}, {"unexpected_response", nil, "rejected with code 2"}},
+        {:timeout, {"timeout", nil, nil}},
+        {:closed, {"closed", nil, nil}},
+        {:unexpected_response, {"unexpected_response", nil, nil}},
+        {:malformed_response, {"malformed_response", nil, nil}},
+        {:malformed_frame, {"malformed_frame", nil, nil}},
+        {:bad_crc, {"bad_crc", nil, nil}},
+        {{:socket, :econnreset}, {"socket", nil, "econnreset"}}
+      ]
+
+      failed = Enum.map(named, fn {why, _} -> %{read | outcome: {:error, why}} end)
+      wire = wire([reading(), read | failed])
+      assert valid?(wire)
+      assert [sent | unanswered] = wire["utc_offset_reads"]
+
+      assert sent == %{
+               "endpoint" => %{"host" => "10.0.0.21", "port" => 502},
+               "unit_id" => 9,
+               "meter_serial" => "SIM-9",
+               "read_at" => "2026-11-14T02:00:00.25Z",
+               "utc_offset_s" => 19_800,
+               "reason" => nil,
+               "exception_code" => nil,
+               "detail" => nil
+             }
+
+      assert Enum.all?(unanswered, &(&1["utc_offset_s"] == nil))
+
+      assert Enum.map(unanswered, &{&1["reason"], &1["exception_code"], &1["detail"]}) ==
+               Enum.map(named, &elem(&1, 1))
+
+      refute Map.has_key?(wire([reading()]), "utc_offset_reads")
     end
   end
 

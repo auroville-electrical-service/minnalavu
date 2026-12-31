@@ -19,6 +19,7 @@ defmodule Alavi.Sink do
     LatencyDay,
     MeterClockRead,
     MeterClockWrite,
+    MeterUtcOffsetRead,
     MissedRead,
     ProbeRead,
     Reading,
@@ -34,6 +35,7 @@ defmodule Alavi.Sink do
           | StoredEntry.t()
           | MeterClockRead.t()
           | MeterClockWrite.t()
+          | MeterUtcOffsetRead.t()
           | FillResult.t()
           | ProbeRead.t()
   @type t :: {module(), term()}

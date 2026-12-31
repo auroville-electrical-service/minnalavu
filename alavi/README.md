@@ -235,25 +235,36 @@ display only.
 
 ## Clock pass
 
-On an endpoint whose `adjust_clocks` is on, the collector steps its Elite 440s'
+On an endpoint whose `adjust_clocks` is on, the collector steps its meters'
 clocks to NTP time (`Alavi.ClockPass`): when its poller starts, then once a
 day, after everything else the endpoint has to do. A clock more than 30 s off
 is moved to NTP time, by at most 120 s a day, and only while the meter's own
 time is clear of the quarter hours; one more than 2 hours off is left alone.
 NTP time is the collector's clock corrected by a check at most 10 minutes old,
 made then (trigger `adjust`) if there is none; with no answer, or no
-`clock.ntp_servers`, nothing is written. Elite 500s are not written to yet.
+`clock.ntp_servers`, nothing is written.
+
+An Elite 440 is sent an adjust, an Elite 500 a small set, in UTC, to which the
+meter adds the offset it is set to. So a 500 is asked that offset first
+(`Alavi.Modbus.UtcOffsetRead`), and is written to only if it is +05:30. The
+answer goes to the server in the batch's `utc_offset_reads`, and is kept on
+disk by the meter's serial. A meter that answered, or refused, is not asked
+again; one whose answer did not come is, at the next day's pass.
 
 Each write goes to the server in the batch's `clock_writes`, with the clock
 read before and after it. On disk, in `<buffer dir>/selectors/clocks/`:
 `<serial>.clock`, the day a meter's clock was last written, saved before the
-write is sent, so that a restart sends no second one; and
-`<host>_<port>.write`, the write itself until it is recorded.
+write is sent, so that a restart sends no second one;
+`<host>_<port>.write`, the write itself until it is recorded; `<serial>.offset`,
+a 500's UTC offset, or its refusal; and `elite_500.stop`, below.
 
 A meter that refuses a write, or whose clock then reads neither the time sent
 nor (unless it confirmed the write) the time it had, gets no more. The log
 says `no more writes to its clock`, and says so again each day. To clear it,
-delete the `.clock` file the line names.
+delete the `.clock` file the line names. A 500 whose clock reads such a time
+after a write also stops the writes to every 500 this collector reads (`no more
+writes to any elite_500's clock`): delete both files the lines name. After a
+500's offset is corrected on the meter, delete its `.offset` file.
 
 ## Clock trial
 

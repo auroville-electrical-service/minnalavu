@@ -1,13 +1,13 @@
 defmodule Alavi.Modbus.Client do
   @moduledoc """
   A Modbus client for one TCP endpoint, one request in flight at a time. It
-  sends reads, and the writes `Alavi.Modbus.Selector` and
-  `Alavi.Modbus.ClockWrite` build. Reconnecting
+  sends reads, `Alavi.Modbus.UtcOffsetRead`'s among them, and the writes
+  `Alavi.Modbus.Selector` and `Alavi.Modbus.ClockWrite` build. Reconnecting
   is not free: small bridges may hold a closed connection's slot for a while
   and refuse the next one.
   """
 
-  alias Alavi.Modbus.{ClockWrite, CRC, Framing, PDU, Selector}
+  alias Alavi.Modbus.{ClockWrite, CRC, Framing, PDU, Selector, UtcOffsetRead}
 
   @enforce_keys [:socket, :framing, :timeout, :max_timeouts]
   defstruct [
@@ -95,6 +95,8 @@ defmodule Alavi.Modbus.Client do
           | :unexpected_response
           | Framing.decode_error()
           | {:socket, term()}
+
+  @type offset_error :: error() | UtcOffsetRead.reply_error()
 
   @socket_opts [:binary, active: false, packet: :raw, nodelay: true]
   # The gateway's own answer that it did not reach the meter.
@@ -246,6 +248,38 @@ defmodule Alavi.Modbus.Client do
     client
     |> exchange(unit_id, ClockWrite.function_code(request), frame)
     |> echoed(unit_id, &ClockWrite.parse_reply(request, &1), 0)
+  end
+
+  # contract: test/alavi/modbus/client_test.exs "read_utc_offset/2"
+  @doc """
+  The UTC offset an Elite 500 is set to, in seconds, asked for once: never
+  again here, whatever `gateway_retries/2`. Any failure but the meter's own
+  refusal or a Modbus exception closes the connection, as for a write.
+  """
+  @spec read_utc_offset(t(), 1..247) :: {:ok, integer(), t()} | {:error, offset_error(), t()}
+  def read_utc_offset(%__MODULE__{socket: nil} = client, _unit_id), do: {:error, :closed, client}
+
+  def read_utc_offset(client, unit_id) when unit_id in 1..247 do
+    frame = &Framing.encode_utc_offset(&1, &2, unit_id)
+
+    case exchange(client, unit_id, UtcOffsetRead.function_code(), frame) do
+      {:ok, pdu, client} -> offset(client, unit_id, pdu)
+      {:error, {:in_step, reason}, client} -> {:error, reason, close(client)}
+      {:error, reason, client} -> {:error, reason, close(client)}
+    end
+  end
+
+  defp offset(client, unit_id, pdu) do
+    case parsed(client, unit_id, pdu, &UtcOffsetRead.parse_reply/1) do
+      {{:ok, seconds}, client} ->
+        {:ok, seconds, %{client | timeouts: 0}}
+
+      {{:error, reason}, client} when is_tuple(reason) ->
+        {:error, reason, %{client | timeouts: 0}}
+
+      {{:error, reason}, client} ->
+        {:error, reason, client |> rejected(unit_id, reason, pdu) |> close()}
+    end
   end
 
   defp attempt(client, left, request) do

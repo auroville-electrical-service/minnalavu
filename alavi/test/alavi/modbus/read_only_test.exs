@@ -6,13 +6,15 @@ defmodule Alavi.Modbus.ReadOnlyTest do
   what each can build), only `Alavi.Selectors.Session` builds a selector
   write or has one sent (its tests pin that it saves what to put back
   first), only `Alavi.ClockTrial` and `Alavi.ClockPass` build a clock write or
-  have one sent, the pass an adjust alone, and only the client touches a socket a meter could be on (the clock check's UDP socket
+  have one sent, the pass none but the two held to 120 s, only the pass has
+  the vendor's code 65 sent, which `Alavi.Modbus.UtcOffsetRead` alone holds,
+  as a constant, and only the client touches a socket a meter could be on (the clock check's UDP socket
   sends only SNTP).
   """
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Alavi.Modbus.{CRC, Framing, PDU}
+  alias Alavi.Modbus.{CRC, Framing, PDU, UtcOffsetRead}
 
   @contract Path.expand("../../../../contract", __DIR__)
   @lib Path.expand("../../../lib", __DIR__)
@@ -37,8 +39,10 @@ defmodule Alavi.Modbus.ReadOnlyTest do
   # The two modules allowed to ask for a clock write, and to have it sent.
   @trial "alavi/clock_trial.ex"
   @pass "alavi/clock_pass.ex"
-  # Modbus write function codes: coil, register, coils, registers, mask, read/write.
-  @write_codes [5, 6, 15, 16, 22, 23]
+  @offset_read "alavi/modbus/utc_offset_read.ex"
+  # Modbus write function codes: coil, register, coils, registers, mask,
+  # read/write; and the vendor's 65, which writes configuration too.
+  @write_codes [5, 6, 15, 16, 22, 23, 65]
 
   describe "read_request/3" do
     test "no request can be built for anything but a read" do
@@ -77,14 +81,25 @@ defmodule Alavi.Modbus.ReadOnlyTest do
              ]
     end
 
-    test "no binary outside the two write modules starts with a write function code" do
+    test "no binary outside the two write modules and the offset read starts with a code that can write" do
       files =
         for file <- lib_files(),
             write_binaries(file) != [],
             uniq: true,
             do: relative(file)
 
-      assert Enum.sort(files) == [@clock_write, @selector]
+      assert Enum.sort(files) == [@clock_write, @selector, @offset_read]
+    end
+
+    test "only the clock pass has a UTC offset read sent" do
+      callers =
+        for file <- lib_files(),
+            relative(file) != @client,
+            File.read!(file) =~ "read_utc_offset",
+            do: relative(file)
+
+      assert callers == [@pass]
+      assert UtcOffsetRead.__info__(:functions)[:bytes] == 0
     end
 
     test "only the clock trial and the clock pass ask for a clock write, or have one sent" do
@@ -97,6 +112,7 @@ defmodule Alavi.Modbus.ReadOnlyTest do
 
       assert Enum.sort(callers) == [
                {@pass, :adjust},
+               {@pass, :small_set},
                {@pass, :write_clock},
                {@trial, :adjust},
                {@trial, :set},

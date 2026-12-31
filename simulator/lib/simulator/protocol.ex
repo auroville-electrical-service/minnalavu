@@ -1,7 +1,8 @@
 defmodule Simulator.Protocol do
   @moduledoc """
-  Server side of Modbus TCP and RTU-over-TCP for read requests and selector
-  writes, with faults.
+  Server side of Modbus TCP and RTU-over-TCP for read requests, selector and
+  clock writes and the Elite 500's UTC offset read (function code 65), with
+  faults.
   """
 
   import Bitwise
@@ -23,6 +24,9 @@ defmodule Simulator.Protocol do
   @illegal_value 3
   @busy 6
   @gateway_target_failed 0x0B
+  # The vendor's read of the UTC offset; its reply's form is our reading of the
+  # vendor's software, seen on no meter.
+  @offset_request <<65, 3, 0, 5, 0, 0x86, 3, 25, 1, 0x81, 0x4F>>
 
   # contract: test/simulator/protocol_test.exs "decode_request/2"
   @doc "Take one request frame off the front of `buffer`."
@@ -37,9 +41,12 @@ defmodule Simulator.Protocol do
 
   # A function 16 request is 9 bytes and its data in RTU framing: unit, fc,
   # address, count, byte count, data, CRC. Every other is 8: unit, fc, two
-  # words, CRC.
+  # words, CRC, but for the one function 65 request answered, which is 14.
   def decode_request(:rtu_over_tcp, <<_unit, 16, _::32, byte_count, _::binary>> = buffer),
     do: take_rtu(buffer, 7 + byte_count)
+
+  def decode_request(:rtu_over_tcp, <<_unit, 65, _::binary>> = buffer),
+    do: take_rtu(buffer, 1 + byte_size(@offset_request))
 
   def decode_request(:rtu_over_tcp, <<_unit, fc, _::binary>> = buffer) when fc != 16,
     do: take_rtu(buffer, 6)
@@ -184,6 +191,17 @@ defmodule Simulator.Protocol do
 
   defp answer(_meter, <<16, _::binary>>, _host_ms), do: {:reply, exception(16, @illegal_value)}
 
+  defp answer(meter, @offset_request, _host_ms) do
+    case Meter.utc_offset(meter) do
+      {:ok, seconds} ->
+        message = <<7, 0, 5, 0, 0x86, 3, 6::little-16, seconds::little-signed-32>>
+        {:reply, <<65, message::binary, crc_1021(message)::16>>}
+
+      :none ->
+        {:reply, exception(65, @illegal_function)}
+    end
+  end
+
   defp answer(_meter, <<fc, _::binary>>, _host_ms), do: {:reply, exception(fc, @illegal_function)}
 
   defp written({:ok, meter}, _fc, echo), do: {:write, echo, meter}
@@ -193,6 +211,15 @@ defmodule Simulator.Protocol do
 
   defp table(3), do: :holding
   defp table(4), do: :input
+
+  # CRC-16 of polynomial 0x1021 from 0, the vendor's own.
+  defp crc_1021(data) do
+    for <<bit::1 <- data>>, reduce: 0 do
+      crc ->
+        shifted = crc <<< 1 &&& 0xFFFF
+        if bxor(crc >>> 15, bit) == 1, do: bxor(shifted, 0x1021), else: shifted
+    end
+  end
 
   @doc "CRC-16/MODBUS of `data`, sent low byte first."
   @spec crc(binary()) :: 0..0xFFFF
